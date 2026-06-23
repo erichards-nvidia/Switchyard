@@ -46,10 +46,12 @@ class CascadeProfileConfig:
             DimensionCollector(recent_window=config.signal_recent_window)
         )
         decision_log = CascadeDecisionLog()
+        classifier = _build_classifier(config.classifier)
         request_processors.append(
             CascadeRequestProcessor(
                 targets=(config.weak, config.strong),
-                picker=_build_tier_picker(config, decision_log),
+                picker=_build_tier_picker(config, decision_log, classifier),
+                classifier=classifier,
                 decision_log=decision_log,
             )
         )
@@ -66,13 +68,13 @@ class CascadeProfileConfig:
 def _build_tier_picker(
     config: CascadeConfig,
     decision_log: CascadeDecisionLog,
+    classifier: TierClassifier | None,
 ) -> TierPicker:
     """Resolve the named cascade picker and bind its runtime knobs."""
     picker_fn = BUILTIN_PICKERS.get(config.picker)
     if picker_fn is None:
         allowed = ", ".join(sorted(BUILTIN_PICKERS))
         raise ValueError(f"unknown picker {config.picker!r}; allowed: {allowed}")
-    classifier = _build_classifier(config.classifier)
     return functools.partial(
         picker_fn,
         confidence_threshold=config.confidence_threshold,

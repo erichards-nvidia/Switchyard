@@ -176,6 +176,20 @@ impl PyStatsAccumulator {
         })
     }
 
+    fn record_routing_decision<'py>(
+        &self,
+        py: Python<'py>,
+        profile_type: String,
+        source: String,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let accumulator = self.inner.clone();
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            accumulator
+                .record_routing_decision(profile_type, source)
+                .map_err(py_core_error)
+        })
+    }
+
     #[pyo3(signature = (
         model,
         prompt_tokens=0,

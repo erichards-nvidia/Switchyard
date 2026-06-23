@@ -4,7 +4,9 @@
 """Tests for YAML route-bundle table construction."""
 
 import argparse
+import json
 import sys
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -1112,6 +1114,75 @@ class TestCascadeRouteType:
         assert isinstance(classifier, TierClassifier)
         assert classifier._api_key == "sk-default"
         assert classifier._recent_turn_window == 3
+
+    async def test_classifier_usage_records_into_route_bundle_stats(self) -> None:
+        """Route-bundle cascade classifiers write usage into shared stats."""
+        from switchyard.cli.route_bundle import build_route_bundle_table
+        from switchyard.lib.processors.cascade_request_processor import (
+            CascadeRequestProcessor,
+        )
+        from switchyard.lib.profiles._chain import ComponentChainProfile
+        from switchyard.lib.stats_accumulator import StatsAccumulator
+        from switchyard_rust.profiles import ProfileInput
+
+        class _ClassifierClient:
+            """Fake classifier client used after route-bundle construction."""
+
+            calls = 0
+
+            async def acompletion(self, **_kwargs: object) -> object:
+                """Return a deterministic classifier response with usage data."""
+                self.calls += 1
+                return SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(
+                            message=SimpleNamespace(
+                                content=json.dumps({"tier": "strong"}),
+                            ),
+                        )
+                    ],
+                    usage=SimpleNamespace(
+                        prompt_tokens=13,
+                        completion_tokens=5,
+                        prompt_tokens_details=SimpleNamespace(cached_tokens=2),
+                    ),
+                )
+
+        stats = StatsAccumulator()
+        bundle = self._bundle()
+        bundle["routes"]["myrouter/cascade"]["confidence_threshold"] = 1.0
+        bundle["routes"]["myrouter/cascade"]["classifier"] = {
+            "model": "classifier/model",
+            "api_key": "sk-classifier",
+            "base_url": "https://classifier.invalid/v1",
+        }
+        table = build_route_bundle_table(bundle, stats_accumulator=stats)
+        switchyard = table.lookup_switchyard("myrouter/cascade")
+        assert isinstance(switchyard._profile, ComponentChainProfile)
+        processor = next(
+            component
+            for component in switchyard.iter_components()
+            if isinstance(component, CascadeRequestProcessor)
+        )
+        assert processor._classifier is not None
+        client = _ClassifierClient()
+        processor._classifier._client = client  # type: ignore[assignment]
+
+        processed = await switchyard._profile.process(ProfileInput(ChatRequest.openai_chat({
+            "model": "myrouter/cascade",
+            "messages": [{"role": "user", "content": "hello"}],
+            "max_tokens": 8,
+        })))
+
+        snapshot = await stats.snapshot()
+        assert client.calls == 1
+        assert processed.selected_target == "strong"
+        assert snapshot["classifier"]["total_requests"] == 1
+        assert snapshot["classifier"]["models"]["classifier/model"]["calls"] == 1
+        assert snapshot["classifier"]["models"]["classifier/model"]["prompt_tokens"] == 13
+        assert snapshot["classifier"]["models"]["classifier/model"]["completion_tokens"] == 5
+        assert snapshot["classifier"]["models"]["classifier/model"]["cached_tokens"] == 2
+        assert snapshot["routing_decisions"]["cascade"]["llm-classifier"] == 1
 
 
 class TestPlanExecuteRouteType:

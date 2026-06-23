@@ -5,8 +5,43 @@
 
 from __future__ import annotations
 
-from switchyard.lib.profiles.cascade import _build_classifier
-from switchyard.lib.profiles.cascade_config import ClassifierConfig
+import json
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from switchyard.lib.processors.cascade_request_processor import CascadeRequestProcessor
+from switchyard.lib.profiles.cascade import CascadeProfileConfig, _build_classifier
+from switchyard.lib.profiles.cascade_config import CascadeConfig, ClassifierConfig
+from switchyard.lib.stats_accumulator import StatsAccumulator
+from switchyard_rust.core import ChatRequest
+from switchyard_rust.profiles import ProfileInput
+
+
+class _ClassifierClient:
+    """Fake async classifier client that returns one deterministic tier verdict."""
+
+    def __init__(self, tier: str = "weak") -> None:
+        """Store the tier returned by later classifier calls."""
+        self._tier = tier
+        self.calls = 0
+
+    async def acompletion(self, **_kwargs: object) -> object:
+        """Return a LiteLLM-shaped classifier response with token usage."""
+        self.calls += 1
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content=json.dumps({"tier": self._tier})),
+                )
+            ],
+            usage=SimpleNamespace(
+                prompt_tokens=11,
+                completion_tokens=7,
+                prompt_tokens_details=SimpleNamespace(cached_tokens=3),
+            ),
+        )
 
 
 def test_no_classifier_when_config_absent() -> None:
@@ -27,3 +62,84 @@ def test_deepseek_classifier_keeps_reasoning_disabled() -> None:
     )
     assert classifier is not None
     assert classifier._disable_reasoning is True
+
+
+@pytest.mark.parametrize(
+    ("picker", "expected_target"),
+    [
+        ("cascade_strong_default", "weak"),
+        ("cascade_weak_default", "weak"),
+    ],
+)
+async def test_runtime_stats_reach_profile_classifier(
+    picker: str,
+    expected_target: str,
+) -> None:
+    """Python cascade classifier overhead is visible in shared routing stats."""
+    stats = StatsAccumulator()
+    config = CascadeConfig.model_validate({
+        "picker": picker,
+        "confidence_threshold": 1.0,
+        "fallback_target_on_evict": "strong",
+        "strong": {
+            "id": "strong",
+            "model": "strong/model",
+            "api_key": "strong-key",
+            "base_url": "http://127.0.0.1:9/strong/v1",
+        },
+        "weak": {
+            "id": "weak",
+            "model": "weak/model",
+            "api_key": "weak-key",
+            "base_url": "http://127.0.0.1:9/weak/v1",
+        },
+        "classifier": {
+            "model": "classifier/model",
+            "api_key": "classifier-key",
+            "base_url": "http://127.0.0.1:9/classifier/v1",
+        },
+    })
+    profile = (
+        CascadeProfileConfig.from_config(config)
+        .build()
+        .with_runtime_components(stats_accumulator=stats, enable_stats=True)
+    )
+    processor = next(
+        component
+        for component in profile.iter_components()
+        if isinstance(component, CascadeRequestProcessor)
+    )
+    classifier = processor._classifier
+    assert classifier is not None
+    client = _ClassifierClient(tier="weak")
+    classifier._client = client  # type: ignore[assignment]
+
+    processed = await profile.process(ProfileInput(_chat_request()))
+
+    snapshot: dict[str, Any] = await stats.snapshot()
+    assert client.calls == 1
+    assert processed.selected_target == expected_target
+    assert classifier._stats is stats
+    assert snapshot["classifier"]["total_requests"] == 1
+    assert snapshot["classifier"]["total_errors"] == 0
+    model_stats = snapshot["classifier"]["models"]["classifier/model"]
+    assert model_stats["calls"] == 1
+    assert model_stats["prompt_tokens"] == 11
+    assert model_stats["completion_tokens"] == 7
+    assert model_stats["cached_tokens"] == 3
+    assert model_stats["model_call_latency"]["count"] == 1
+    assert snapshot["routing_decisions"]["cascade"]["llm-classifier"] == 1
+
+
+def _chat_request() -> ChatRequest:
+    """Build the OpenAI request shape passed through the cascade profile."""
+    return ChatRequest.openai_chat({
+        "model": "cascade-route",
+        "messages": [
+            {
+                "role": "user",
+                "content": "What is 2+2? Reply with just the number.",
+            }
+        ],
+        "max_tokens": 8,
+    })

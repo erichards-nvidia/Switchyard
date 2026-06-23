@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from importlib.resources import files
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
@@ -182,6 +183,10 @@ class TierClassifier:
             ))
         self._client = client
 
+    def attach_stats_accumulator(self, stats_accumulator: StatsAccumulator) -> None:
+        """Attach the serving-level accumulator used for classifier overhead."""
+        self._stats = stats_accumulator
+
     async def classify(self, ctx: ProxyContext, signal: ToolResultSignal) -> str | None:
         """Return ``"strong"``, ``"weak"``, or ``None`` (fall-open)."""
         recent_messages: list[Any] = []
@@ -203,6 +208,7 @@ class TierClassifier:
         # enough to fit reasoning_content + JSON when the
         # `enable_thinking=False` hint is ignored upstream, but never
         # binds on non-reasoning models that emit ~10 tokens of JSON.
+        started_at = time.perf_counter()
         try:
             response = await self._client.acompletion(
                 model=self._model,
@@ -223,6 +229,7 @@ class TierClassifier:
                 except Exception:
                     pass
             return None
+        latency_ms = (time.perf_counter() - started_at) * 1000.0
         if self._stats is not None:
             try:
                 usage = getattr(response, "usage", None)
@@ -232,6 +239,7 @@ class TierClassifier:
                     prompt_tokens=getattr(usage, "prompt_tokens", 0) or 0,
                     completion_tokens=getattr(usage, "completion_tokens", 0) or 0,
                     cached_tokens=getattr(details, "cached_tokens", None) or 0,
+                    latency_ms=latency_ms,
                 )
             except Exception:
                 pass

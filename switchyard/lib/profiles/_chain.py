@@ -341,6 +341,9 @@ def _attach_stats_to_request_processors(
 ) -> None:
     """Wire existing classifier/planner stats hooks without config fields."""
     for processor in processors:
+        attach_stats = getattr(processor, "attach_stats_accumulator", None)
+        if callable(attach_stats):
+            attach_stats(stats)
         if hasattr(processor, "_stats_accumulator"):
             cast(Any, processor)._stats_accumulator = stats
 
