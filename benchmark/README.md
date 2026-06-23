@@ -248,8 +248,10 @@ jobs/<job-name>/<task-id>/agent/trajectory.json
 
 The manifest records the command, git state, Harbor patch provenance, local dataset digest, copied
 routing profile when present, direct-upstream metadata when Switchyard is disabled, book-mode
-settings, agent version pins, log paths, and final Harbor status. Direct runs mark routing stats as
-`not-requested`.
+settings, agent version pins, log paths, and final Harbor status. When the routing profile contains
+deterministic LLM-classifier routes, `server.classifier_prompts` records each route's effective
+prompt, prompt SHA-256, `max_request_chars`, and `recent_turn_window` for reproducibility. Direct
+runs mark routing stats as `not-requested`.
 
 ## Docker Image Notes
 

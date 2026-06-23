@@ -24,11 +24,13 @@ reads the computed policy tier, not LLM-emitted hints.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import hashlib
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 from switchyard.lib.processors.llm_classifier.request_processor import (
     DEFAULT_CLASSIFIER_SYSTEM_PROMPT,
+    DEFAULT_MAX_REQUEST_CHARS,
     LLMClassifierConfig,
 )
 from switchyard.lib.processors.llm_classifier.signals import (
@@ -251,18 +253,23 @@ class LLMClassifierProfile:
         api_key: str | None = None,
         base_url: str | None = None,
         timeout_s: float | None = None,
-        max_request_chars: int = 16_000,
+        max_request_chars: int = DEFAULT_MAX_REQUEST_CHARS,
         fail_open: bool = True,
         fallback_recommended_tier: RouteTier = RouteTier.MEDIUM,
         recent_turn_window: int = 0,
         extra_headers: dict[str, str] | None = None,
         disable_reasoning: bool | None = None,
+        system_prompt: str | None = None,
     ) -> LLMClassifierConfig:
         """Return an :class:`LLMClassifierConfig` with this profile's prompt baked in.
 
         ``disable_reasoning=None`` (default) auto-detects from ``model`` via
         :func:`~switchyard.lib.processors.reasoning_hint.model_accepts_reasoning_hint`.
         Pass an explicit bool to override.
+
+        ``system_prompt=None`` uses the profile's built-in prompt. Passing
+        a string overrides only the prompt text; callers must still keep it
+        aligned with this profile's ``signal_schema``.
         """
         if disable_reasoning is None:
             disable_reasoning = model_accepts_reasoning_hint(model)
@@ -274,7 +281,7 @@ class LLMClassifierProfile:
             max_request_chars=max_request_chars,
             fail_open=fail_open,
             fallback_recommended_tier=fallback_recommended_tier,
-            system_prompt=self.system_prompt,
+            system_prompt=self.system_prompt if system_prompt is None else system_prompt,
             recent_turn_window=recent_turn_window,
             extra_headers=extra_headers,
             disable_reasoning=disable_reasoning,
@@ -396,9 +403,44 @@ class LLMClassifierPresets:
         )
 
 
+PROFILE_FACTORIES: Mapping[str, Callable[..., LLMClassifierProfile]] = {
+    "general": LLMClassifierPresets.general_2_tier,
+    "coding_agent": LLMClassifierPresets.coding_agent_2_tier,
+    "openclaw": LLMClassifierPresets.openclaw_2_tier,
+}
+
+
+def profile_default_prompt(profile_name: str) -> str:
+    """Return the built-in classifier prompt for ``profile_name``."""
+    try:
+        factory = PROFILE_FACTORIES[profile_name]
+    except KeyError as exc:
+        raise ValueError(
+            f"unknown profile {profile_name!r}; expected one of "
+            f"{sorted(PROFILE_FACTORIES)}"
+        ) from exc
+    return factory(weak="weak", strong="strong").system_prompt
+
+
+def resolve_classifier_prompt(profile_name: str, prompt_override: str | None) -> str:
+    """Return the effective classifier prompt for a profile + optional override."""
+    if prompt_override is not None:
+        return prompt_override
+    return profile_default_prompt(profile_name)
+
+
+def classifier_prompt_sha256(prompt: str) -> str:
+    """Return a stable SHA-256 hex digest for a classifier prompt."""
+    return hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+
+
 __all__ = [
     "CODING_AGENT_CLASSIFIER_SYSTEM_PROMPT",
     "LLMClassifierPresets",
     "LLMClassifierProfile",
     "OPENCLAW_CLASSIFIER_SYSTEM_PROMPT",
+    "PROFILE_FACTORIES",
+    "classifier_prompt_sha256",
+    "profile_default_prompt",
+    "resolve_classifier_prompt",
 ]

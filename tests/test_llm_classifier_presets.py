@@ -10,6 +10,7 @@ from typing import Any, cast
 
 from switchyard.lib.processors.llm_classifier import (
     CTX_DETERMINISTIC_ROUTE_SIGNALS,
+    DEFAULT_MAX_REQUEST_CHARS,
     ChannelKind,
     ClassifierCompletion,
     CodeModificationScope,
@@ -99,6 +100,19 @@ def test_profile_make_classifier_config_bakes_in_system_prompt() -> None:
     assert config.system_prompt == profile.system_prompt
     assert config.model == "router-model"
     assert config.fail_open is True
+    assert config.max_request_chars == DEFAULT_MAX_REQUEST_CHARS
+
+
+def test_profile_make_classifier_config_accepts_prompt_and_context_override() -> None:
+    profile = LLMClassifierPresets.coding_agent_2_tier(weak=WEAK, strong=STRONG)
+    config = profile.make_classifier_config(
+        model="router-model",
+        system_prompt="custom prompt",
+        max_request_chars=1024,
+    )
+
+    assert config.system_prompt == "custom prompt"
+    assert config.max_request_chars == 1024
 
 
 def test_profile_make_tier_selector_config_matches_mapping() -> None:

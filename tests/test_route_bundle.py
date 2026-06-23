@@ -16,6 +16,10 @@ from switchyard.cli.route_bundle import (
     RouteBundleConfigError,
     build_route_bundle_table,
 )
+from switchyard.lib.processors.llm_classifier import (
+    CODING_AGENT_CLASSIFIER_SYSTEM_PROMPT,
+    LLMClassifierRequestProcessor,
+)
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.route_table import RouteTable
 from switchyard_rust.core import ChatRequest, ChatResponse
@@ -800,6 +804,48 @@ class TestDeterministicRouteType:
             bundle["routes"]["myrouter/llm-classifier"]["profile"] = profile
             table = build_route_bundle_table(bundle)
             assert "myrouter/llm-classifier" in table.registered_models()
+
+    def test_classifier_prompt_and_context_thread_into_processor(self):
+        bundle = self._bundle()
+        classifier = bundle["routes"]["myrouter/llm-classifier"]["classifier"]
+        classifier["prompt"] = "custom yaml prompt"
+        classifier["max_request_chars"] = 1024
+        classifier["recent_turn_window"] = 2
+
+        table = build_route_bundle_table(bundle)
+        switchyard = table.lookup_switchyard("myrouter/llm-classifier")
+        processor = next(
+            c for c in switchyard.iter_components()
+            if isinstance(c, LLMClassifierRequestProcessor)
+        )
+
+        assert processor._config.system_prompt == "custom yaml prompt"
+        assert processor._config.max_request_chars == 1024
+        assert processor._config.recent_turn_window == 2
+
+    def test_blank_classifier_prompt_falls_back_to_profile_default(self):
+        bundle = self._bundle()
+        bundle["routes"]["myrouter/llm-classifier"]["profile"] = "coding_agent"
+        bundle["routes"]["myrouter/llm-classifier"]["classifier"]["prompt"] = "  "
+
+        table = build_route_bundle_table(bundle)
+        switchyard = table.lookup_switchyard("myrouter/llm-classifier")
+        processor = next(
+            c for c in switchyard.iter_components()
+            if isinstance(c, LLMClassifierRequestProcessor)
+        )
+
+        assert processor._config.system_prompt == CODING_AGENT_CLASSIFIER_SYSTEM_PROMPT
+
+    def test_rejects_invalid_classifier_context_type(self):
+        bundle = self._bundle()
+        bundle["routes"]["myrouter/llm-classifier"]["classifier"][
+            "max_request_chars"
+        ] = "1024"
+
+        with pytest.raises(RouteBundleConfigError) as exc:
+            build_route_bundle_table(bundle)
+        assert "integer" in str(exc.value)
 
     def test_tier_timeout_null_disables_default_timeout(
         self,

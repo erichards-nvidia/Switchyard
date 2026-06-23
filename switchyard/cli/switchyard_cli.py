@@ -449,11 +449,12 @@ def _cmd_serve(args: argparse.Namespace) -> None:
         source,
     )
     strategy_summary: str | None = None
-    if routing_profiles and table.default_model():
+    default_model = table.default_model()
+    if routing_profiles and default_model:
         from switchyard.cli.launchers.launcher_runtime import routing_profiles_strategy_summary
         try:
             strategy_summary = routing_profiles_strategy_summary(
-                routing_profiles[0], table.default_model(),
+                routing_profiles[0], default_model,
             )
         except Exception:
             pass

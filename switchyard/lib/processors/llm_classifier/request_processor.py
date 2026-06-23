@@ -59,6 +59,8 @@ Do not include markdown, commentary, or chain-of-thought. Use "abstain": true
 and reason_code "ambiguous" when the request summary is insufficient.
 """
 
+DEFAULT_MAX_REQUEST_CHARS = 16_000
+
 
 class LLMClassifierError(RuntimeError):
     """Raised when the classifier LLM cannot produce valid route signals."""
@@ -95,7 +97,7 @@ class LLMClassifierConfig(BaseModel):
     api_key: str | None = None
     base_url: str | None = None
     timeout_s: float | None = Field(default=None, gt=0.0)
-    max_request_chars: int = Field(default=16_000, ge=256)
+    max_request_chars: int = Field(default=DEFAULT_MAX_REQUEST_CHARS, ge=256)
     fail_open: bool = True
     fallback_recommended_tier: RouteTier = RouteTier.MEDIUM
 

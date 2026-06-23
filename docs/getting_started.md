@@ -183,7 +183,17 @@ routes:
       base_url: https://inference-api.nvidia.com/v1
       min_confidence: 0.0
       fail_open: true
+      recent_turn_window: 4        # trailing turns plus first-user/system anchors
+      max_request_chars: 16000     # cap serialized request context sent to classifier
+      # prompt: |                  # optional; omit for the profile's built-in prompt
+      #   Classify this coding-agent request as SIMPLE, MEDIUM, COMPLEX,
+      #   REASONING, TOOL_PLANNING, or ABSTAIN. Return JSON only.
 ```
+
+`classifier.prompt` replaces the built-in prompt for the selected profile. Leave it unset or blank
+to use the default. `classifier.max_request_chars` limits how much serialized request context is
+sent to the classifier before truncation, which is useful for cost control and reproducible
+evaluation runs.
 
 #### Serving the weak tier from your own endpoint
 

@@ -33,6 +33,8 @@ from typing import Any, Protocol, cast, overload
 from switchyard.cli.model_catalog.model_discovery import fetch_model_ids
 from switchyard.lib.backends.llm_target import LlmTarget, coerce_llm_target
 from switchyard.lib.config import LatencyServiceBackendConfig, LatencyServiceEndpoint
+from switchyard.lib.processors.llm_classifier import DEFAULT_MAX_REQUEST_CHARS
+from switchyard.lib.processors.llm_classifier.presets import PROFILE_FACTORIES
 from switchyard.lib.profiles import (
     CascadeProfileConfig,
     DeterministicRoutingProfileConfig,
@@ -264,6 +266,8 @@ _DETERMINISTIC_CLASSIFIER_KEYS = frozenset({
     "min_confidence",
     "fail_open",
     "recent_turn_window",
+    "prompt",
+    "max_request_chars",
 })
 _CASCADE_CLASSIFIER_KEYS = frozenset({
     "model",
@@ -313,12 +317,7 @@ def _deterministic_profile_factories() -> dict[
     str, Any,
 ]:
     """LLM-classifier presets recognized by ``type: deterministic`` routes."""
-    from switchyard.lib.processors.llm_classifier import LLMClassifierPresets
-    return {
-        "general": LLMClassifierPresets.general_2_tier,
-        "coding_agent": LLMClassifierPresets.coding_agent_2_tier,
-        "openclaw": LLMClassifierPresets.openclaw_2_tier,
-    }
+    return dict(PROFILE_FACTORIES)
 
 
 _DETERMINISTIC_PROFILE_FACTORIES = _deterministic_profile_factories()
@@ -940,6 +939,11 @@ def _deterministic_switchyard(
         ),
         "classifier_recent_turn_window": _optional_int(
             classifier.get("recent_turn_window"), default=4,
+        ),
+        "classifier_system_prompt": _optional_str(classifier.get("prompt")),
+        "classifier_max_request_chars": _optional_int(
+            classifier.get("max_request_chars"),
+            default=DEFAULT_MAX_REQUEST_CHARS,
         ),
         "classifier_timeout_s": _optional_float(
             classifier.get("timeout_secs"), default=30.0

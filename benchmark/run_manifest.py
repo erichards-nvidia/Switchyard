@@ -302,6 +302,7 @@ def _cli_main(argv: list[str] | None = None) -> int:
     write.add_argument("--server-port", type=int, default=0)
     write.add_argument("--server-argv-json", default="[]")
     write.add_argument("--server-config-json", default="{}")
+    write.add_argument("--classifier-prompts-json", default="{}")
     write.add_argument("--harbor-server-url", default="")
     write.add_argument("--harbor-base-url", default="")
     write.add_argument("--upstream-base-url", default="")
@@ -360,6 +361,10 @@ def _cli_main(argv: list[str] | None = None) -> int:
         ns.codex_model_catalog.resolve() if ns.codex_model_catalog else None
     )
     run_dir = ns.run_dir.resolve()
+    classifier_prompts = _json_arg(ns.classifier_prompts_json, {})
+    if not isinstance(classifier_prompts, dict):
+        print("ERROR: --classifier-prompts-json must decode to a JSON object")
+        return 2
     try:
         routing_profiles_snapshot = snapshot_routing_profiles(routing_profiles, run_dir)
         dataset_manifest_snapshot = snapshot_dataset_manifest(harbor_path, run_dir)
@@ -421,6 +426,7 @@ def _cli_main(argv: list[str] | None = None) -> int:
             "port": ns.server_port or None,
             "argv": _json_arg(ns.server_argv_json, []),
             "config": _json_arg(ns.server_config_json, {}),
+            "classifier_prompts": classifier_prompts,
             "harbor_server_url": _opt(ns.harbor_server_url),
             "harbor_base_url": _opt(ns.harbor_base_url),
             "upstream_base_url": _opt(ns.upstream_base_url),

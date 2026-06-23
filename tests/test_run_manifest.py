@@ -137,6 +137,8 @@ def test_cli_write_records_routing_profile_digest(tmp_path: Path) -> None:
             str(profile),
             "--route-model",
             "tb-lite-random-routing",
+            "--classifier-prompts-json",
+            '{"tb-lite-random-routing":{"classifier_prompt_sha256":"abc"}}',
             "--harbor-path",
             str(dataset),
             "--agent",
@@ -169,6 +171,48 @@ def test_cli_write_records_routing_profile_digest(tmp_path: Path) -> None:
     assert manifest["server"]["routing_profiles_snapshot_digest"] == module.path_digest(snapshot)
     assert snapshot.read_bytes() == profile.read_bytes()
     assert manifest["server"]["route_model"] == "tb-lite-random-routing"
+    assert manifest["server"]["classifier_prompts"] == {
+        "tb-lite-random-routing": {"classifier_prompt_sha256": "abc"}
+    }
+
+
+def test_cli_write_rejects_non_object_classifier_prompts(tmp_path: Path) -> None:
+    module = _load_manifest_module()
+    out = tmp_path / "run_manifest.json"
+    run_dir = tmp_path / "run"
+
+    rc = module._cli_main(
+        [
+            "write",
+            "--output",
+            str(out),
+            "--server-preset",
+            "serve",
+            "--classifier-prompts-json",
+            "[]",
+            "--agent",
+            "terminus-2",
+            "--harbor-model",
+            "tb-lite-random-routing",
+            "--n-concurrent",
+            "1",
+            "--max-retries",
+            "0",
+            "--agent-timeout-multiplier",
+            "1.0",
+            "--run-dir",
+            str(run_dir),
+            "--log-path",
+            str(run_dir / "run.log"),
+            "--harbor-result-json",
+            str(run_dir / "harbor_result.json"),
+            "--routing-stats-json",
+            str(run_dir / "routing_stats_final.json"),
+        ]
+    )
+
+    assert rc == 2
+    assert not out.exists()
 
 
 def test_cli_write_records_direct_upstream_mode_without_routing_stats(tmp_path: Path) -> None:

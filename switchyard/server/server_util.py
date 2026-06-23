@@ -368,12 +368,13 @@ def build_and_serve(
         if not wait_for_proxy_ready(port, timeout_s=15.0):
             return
         table = switchyard if isinstance(switchyard, _RT) else None
+        default_model = table.default_model() if table else None
         print_ready_banner(
             port=port,
-            display_model=table.default_model() if table else "switchyard",
+            display_model=default_model or "switchyard",
             strategy_summary=strategy_summary,
             profile_routes=table.registered_models() if table else None,
-            default_route=table.default_model() if table else None,
+            default_route=default_model,
         )
 
     threading.Thread(target=_print_banner, daemon=True).start()

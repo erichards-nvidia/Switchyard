@@ -17,6 +17,7 @@ from pydantic import (
 )
 
 from switchyard.lib.backends.llm_target import LlmTarget, coerce_llm_target
+from switchyard.lib.processors.llm_classifier import DEFAULT_MAX_REQUEST_CHARS
 
 ProfileName = Literal["general", "coding_agent", "openclaw"]
 DEFAULT_DETERMINISTIC_TIER_TIMEOUT_S = 600.0
@@ -56,6 +57,11 @@ class DeterministicRoutingConfig(BaseModel):
             classifier sees in addition to the system + first-user
             anchors. ``4`` matches the validated benchmark default for
             agent-loop traffic.
+        classifier_system_prompt: Optional prompt override for the
+            selected classifier profile. ``None`` uses the profile's
+            built-in prompt.
+        classifier_max_request_chars: Maximum serialized request-summary
+            characters sent to the classifier before truncation.
         classifier_timeout_s: Per-call timeout for the classifier LLM
             (seconds). Defaults to ``30`` — the classifier fails open at
             timeout, so a short floor bounds tail latency without losing
@@ -90,6 +96,11 @@ class DeterministicRoutingConfig(BaseModel):
     classifier_min_confidence: float = Field(default=0.0, ge=0.0, le=1.0)
     classifier_fail_open: bool = True
     classifier_recent_turn_window: int = Field(default=4, ge=0)
+    classifier_system_prompt: str | None = Field(default=None, min_length=1)
+    classifier_max_request_chars: int = Field(
+        default=DEFAULT_MAX_REQUEST_CHARS,
+        ge=256,
+    )
     classifier_timeout_s: float = Field(default=30.0, gt=0.0)
     tier_timeout_s: float | None = Field(
         default=DEFAULT_DETERMINISTIC_TIER_TIMEOUT_S,
@@ -112,6 +123,13 @@ class DeterministicRoutingConfig(BaseModel):
         if not tier.model:
             raise ValueError("target.model must be a non-empty string")
         return tier
+
+    @field_validator("classifier_system_prompt", mode="before")
+    @classmethod
+    def _blank_classifier_prompt_is_unset(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
 
     @field_validator("fallback_target_on_evict")
     @classmethod

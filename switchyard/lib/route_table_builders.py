@@ -32,6 +32,10 @@ from switchyard.lib.model_listing import (
     combined_model_capabilities,
     model_capabilities,
 )
+from switchyard.lib.processors.llm_classifier.presets import (
+    classifier_prompt_sha256,
+    resolve_classifier_prompt,
+)
 from switchyard.lib.profiles.deterministic_routing_config import (
     DeterministicRoutingConfig,
 )
@@ -314,12 +318,19 @@ def deterministic_routing_virtual_model_id(
     config: DeterministicRoutingConfig,
 ) -> str:
     """Stable model id representing this deterministic-routing bundle."""
+    prompt = resolve_classifier_prompt(
+        config.profile_name,
+        config.classifier_system_prompt,
+    )
     fingerprint = hashlib.sha1(
         "\0".join((
             config.strong.model,
             config.weak.model,
             config.classifier.model,
             config.profile_name,
+            classifier_prompt_sha256(prompt),
+            str(config.classifier_max_request_chars),
+            str(config.classifier_recent_turn_window),
         )).encode("utf-8"),
     ).hexdigest()[:8]
     return f"switchyard-deterministic-{fingerprint}"
@@ -360,6 +371,10 @@ def register_deterministic_routing_policy(
     Strong + weak passthrough entries are registered separately by
     :func:`build_passthrough_table`; the classifier is not user-selectable.
     """
+    prompt = resolve_classifier_prompt(
+        config.profile_name,
+        config.classifier_system_prompt,
+    )
     virtual_model = routing_model or deterministic_routing_virtual_model_id(config)
     table.register(
         virtual_model,
@@ -382,6 +397,9 @@ def register_deterministic_routing_policy(
                 "weak_model": config.weak.model,
                 "classifier_model": config.classifier.model,
                 "classifier_profile": config.profile_name,
+                "classifier_prompt_sha256": classifier_prompt_sha256(prompt),
+                "classifier_max_request_chars": config.classifier_max_request_chars,
+                "classifier_recent_turn_window": config.classifier_recent_turn_window,
                 "classifier_min_confidence": config.classifier_min_confidence,
             },
         },

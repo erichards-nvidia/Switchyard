@@ -33,6 +33,7 @@ from switchyard.lib.profiles.deterministic_routing_profile_config import (
     _apply_default_tier_timeout,
 )
 from switchyard.lib.proxy_context import ProxyContext
+from switchyard.lib.route_table_builders import deterministic_routing_virtual_model_id
 from switchyard.lib.stats_accumulator import StatsAccumulator
 from switchyard_rust.core import ChatRequest, ChatResponse
 from switchyard_rust.translation import TranslationEngine
@@ -44,6 +45,8 @@ def _config(
     enable_stats: bool = True,
     classifier_min_confidence: float = 0.0,
     classifier_model: str = "nvidia/deepseek-ai/deepseek-v4-flash",
+    classifier_system_prompt: str | None = None,
+    classifier_max_request_chars: int = 16_000,
     session_affinity: bool = False,
     affinity_max_sessions: int = 10_000,
     affinity_warmup_turns: int = 0,
@@ -72,6 +75,8 @@ def _config(
         ),
         profile_name=profile_name,  # type: ignore[arg-type]
         classifier_min_confidence=classifier_min_confidence,
+        classifier_system_prompt=classifier_system_prompt,
+        classifier_max_request_chars=classifier_max_request_chars,
         enable_stats=enable_stats,
         fallback_target_on_evict="strong",
         session_affinity=session_affinity,
@@ -132,6 +137,20 @@ class TestProfileStructure:
             if isinstance(c, LLMClassifierRequestProcessor)
         ]
         assert len(classifiers) == 1
+
+    def test_classifier_processor_uses_prompt_and_context_overrides(self) -> None:
+        switchyard = _deterministic_routing_switchyard(
+            _config(
+                classifier_system_prompt="custom classifier prompt",
+                classifier_max_request_chars=1024,
+            ),
+        )
+        classifier = next(
+            c for c in switchyard.iter_components()
+            if isinstance(c, LLMClassifierRequestProcessor)
+        )
+        assert classifier._config.system_prompt == "custom classifier prompt"
+        assert classifier._config.max_request_chars == 1024
 
     def test_tier_selector_processor_present(self) -> None:
         switchyard = _deterministic_routing_switchyard(_config())
@@ -453,3 +472,22 @@ def test_session_affinity_requires_nonzero_capacity() -> None:
 def test_affinity_warmup_turns_must_be_non_negative() -> None:
     with pytest.raises(ValidationError):
         _config(session_affinity=True, affinity_warmup_turns=-1)
+
+
+def test_blank_classifier_prompt_is_treated_as_unset() -> None:
+    config = _config(classifier_system_prompt="   ")
+    assert config.classifier_system_prompt is None
+
+
+def test_virtual_model_id_changes_with_prompt_and_context() -> None:
+    base = _config()
+    base_id = deterministic_routing_virtual_model_id(base)
+    prompt_id = deterministic_routing_virtual_model_id(
+        _config(classifier_system_prompt="custom classifier prompt"),
+    )
+    max_chars_id = deterministic_routing_virtual_model_id(
+        _config(classifier_max_request_chars=1024),
+    )
+
+    assert prompt_id != base_id
+    assert max_chars_id != base_id

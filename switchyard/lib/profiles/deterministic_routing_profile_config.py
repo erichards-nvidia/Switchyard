@@ -8,6 +8,10 @@ from __future__ import annotations
 from typing import Any, Self
 
 from switchyard.lib.backends.llm_target import LlmTarget
+from switchyard.lib.processors.llm_classifier.presets import (
+    PROFILE_FACTORIES,
+    resolve_classifier_prompt,
+)
 from switchyard.lib.profiles._chain import ComponentChainProfile
 from switchyard.lib.profiles.deterministic_routing_config import (
     DEFAULT_DETERMINISTIC_TIER_TIMEOUT_S,
@@ -43,7 +47,6 @@ class DeterministicRoutingProfileConfig:
             resolve_llm_target,
         )
         from switchyard.lib.processors.llm_classifier import (
-            LLMClassifierPresets,
             LLMClassifierRequestProcessor,
             SignalTierSelectorRequestProcessor,
         )
@@ -52,13 +55,8 @@ class DeterministicRoutingProfileConfig:
         )
         from switchyard.lib.session_affinity import SessionAffinity
 
-        profile_factories = {
-            "general": LLMClassifierPresets.general_2_tier,
-            "coding_agent": LLMClassifierPresets.coding_agent_2_tier,
-            "openclaw": LLMClassifierPresets.openclaw_2_tier,
-        }
         config = self.config
-        profile = profile_factories[config.profile_name](
+        profile = PROFILE_FACTORIES[config.profile_name](
             weak=_TIER_WEAK,
             strong=_TIER_STRONG,
         )
@@ -79,8 +77,13 @@ class DeterministicRoutingProfileConfig:
             api_key=config.classifier.api_key,
             base_url=config.classifier.base_url,
             timeout_s=config.classifier_timeout_s,
+            max_request_chars=config.classifier_max_request_chars,
             fail_open=config.classifier_fail_open,
             recent_turn_window=config.classifier_recent_turn_window,
+            system_prompt=resolve_classifier_prompt(
+                config.profile_name,
+                config.classifier_system_prompt,
+            ),
         ).model_copy(update={"dump_signals_to_stderr": False})
         request_processors.append(
             LLMClassifierRequestProcessor(

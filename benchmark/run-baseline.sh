@@ -517,6 +517,14 @@ ROUTING_PROFILES_DIR=""
 if [[ -n "${ROUTING_PROFILES}" ]]; then
     ROUTING_PROFILES_DIR="$(cd "$(dirname "${ROUTING_PROFILES}")" && pwd)"
 fi
+CLASSIFIER_PROMPTS_JSON="{}"
+if [[ -n "${ROUTING_PROFILES}" ]]; then
+    CLASSIFIER_PROMPTS_JSON="$(
+        uv run --no-sync python "${SCRIPT_DIR}/resolve_classifier_prompts.py" "${ROUTING_PROFILES}" \
+            2>/dev/null || echo '{}'
+    )"
+    [[ -n "${CLASSIFIER_PROMPTS_JSON}" ]] || CLASSIFIER_PROMPTS_JSON="{}"
+fi
 WRAPPER="${RUN_DIR}/run-background.sh"
 HARBOR_JOB_DIR="${RUN_DIR}/jobs/${JOB_NAME}"
 
@@ -741,6 +749,7 @@ MANIFEST_CMD=(python3 "${MANIFEST_HELPER}" write
     --server-port "${PORT}"
     --server-argv-json "$(json_array "${SERVER_CMD[@]}")"
     --server-config-json "${SERVER_CONFIG_JSON}"
+    --classifier-prompts-json "${CLASSIFIER_PROMPTS_JSON}"
     --harbor-server-url "${HARBOR_SERVER_ROOT_URL}"
     --harbor-base-url "${HARBOR_BASE_URL}"
     --upstream-base-url "$([[ "${SWITCHYARD_ENABLED}" -eq 0 ]] && echo "${UPSTREAM_BASE_URL}")"

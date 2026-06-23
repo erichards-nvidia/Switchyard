@@ -168,7 +168,11 @@ routes:
       timeout_secs: 30.0
       min_confidence: 0.6           # tier-selector confidence floor
       fail_open: true               # on classifier error, route to strong
-      recent_turn_window: 4
+      recent_turn_window: 4          # trailing turns plus first-user/system anchors
+      max_request_chars: 16000       # cap serialized request context sent to classifier
+      # prompt: |                    # optional; omit for the profile's built-in prompt
+      #   Classify this coding-agent request as SIMPLE, MEDIUM, COMPLEX,
+      #   REASONING, TOOL_PLANNING, or ABSTAIN. Return JSON only.
     strong:
       id: strong
       model: nvidia/moonshotai/kimi-k2.5
@@ -362,7 +366,11 @@ routes:
       timeout_secs: 30.0
       min_confidence: 0.6        # tier-selector confidence floor
       fail_open: true            # on classifier error, route to strong
-      recent_turn_window: 4
+      recent_turn_window: 4       # trailing turns plus first-user/system anchors
+      max_request_chars: 16000    # cap serialized request context sent to classifier
+      # prompt: |                 # optional; omit for the profile's built-in prompt
+      #   Classify this coding-agent request as SIMPLE, MEDIUM, COMPLEX,
+      #   REASONING, TOOL_PLANNING, or ABSTAIN. Return JSON only.
     strong:
       id: strong
       model: nvidia/moonshotai/kimi-k2.5
@@ -382,6 +390,12 @@ curl -X POST http://localhost:4000/v1/chat/completions \
   -d '{"model":"llm-classifier","messages":[{"role":"user","content":"What is 2+2? Reply with just the number."}],"max_tokens":50}'
 ```
 Use when you want input-dependent routing without training a router (the classifier is an off-the-shelf LLM).
+`classifier.prompt` overrides the selected profile's built-in classifier prompt; leave it unset or
+blank to use the built-in prompt. `classifier.max_request_chars` caps the serialized request
+summary sent to the classifier before truncation, so benchmark and production routes can keep
+classifier cost and context exposure stable. Baseline runs record the effective prompt, its SHA-256
+digest, `max_request_chars`, and `recent_turn_window` in `run_manifest.json` under
+`server.classifier_prompts`.
 </details>
 
 <details>

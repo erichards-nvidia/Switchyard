@@ -11,6 +11,7 @@ from switchyard.lib.processors.llm_classifier.presets import (
 )
 from switchyard.lib.processors.llm_classifier.request_processor import (
     DEFAULT_CLASSIFIER_SYSTEM_PROMPT,
+    DEFAULT_MAX_REQUEST_CHARS,
     ClassifierCompletion,
     LLMClassifierClient,
     LLMClassifierConfig,
@@ -59,6 +60,7 @@ __all__ = [
     "Complexity",
     "ContextDependency",
     "DEFAULT_CLASSIFIER_SYSTEM_PROMPT",
+    "DEFAULT_MAX_REQUEST_CHARS",
     "LLMClassifierClient",
     "LLMClassifierConfig",
     "LLMClassifierError",
