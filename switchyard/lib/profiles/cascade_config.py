@@ -50,7 +50,7 @@ class CascadeConfig(BaseModel):
     #: classifier (if configured) or returns its default tier. ``0.0`` forces
     #: pure-deterministic routing; ``1.0`` forces every turn through the
     #: classifier (equivalent to the legacy ``coding_agent`` profile).
-    confidence_threshold: float = Field(default=0.7, ge=0.0, le=1.0)
+    confidence_threshold: float = Field(default=0.5, ge=0.0, le=1.0)
     #: Sliding-window size for the Rust signal extractor's ``recent_*``
     #: counts (``recent_write_count``, ``recent_edit_count``, etc.).
     #: Smaller = more reactive to the very last tool call; larger smooths

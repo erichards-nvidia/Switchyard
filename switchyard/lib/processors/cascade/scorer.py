@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from switchyard.lib.processors.cascade.dimensions import CodingAgentDimensions
 
 #: Default linear weights. Positive ⇒ STRONG; negative ⇒ WEAK. Calibrated so
-#: a single high-impact axis lands past the 0.7 default confidence threshold.
+#: a single high-impact axis lands past the 0.5 default confidence threshold.
 DEFAULT_WEIGHTS: Mapping[str, float] = {
     "severity":                    0.80,
     "stuck_exploring":             0.70,

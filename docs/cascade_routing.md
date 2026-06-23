@@ -105,12 +105,88 @@ raising it shifts work from the dimensions scorer to the classifier
 | `confidence_threshold` | Include `classifier:` block? | Typical use |
 |---|---|---|
 | `0.0` | no | Cost/latency-sensitive. Every scorer verdict is accepted; no per-turn LLM call. The hard-override path still catches critical errors. |
-| `0.7` (default) | yes | Balanced. Single high-impact axis clears the threshold through dimensions; everyday mixed signals go to the classifier. |
-| `0.9` – `1.0` | yes (required) | Classifier-driven. Trust the LLM's semantic awareness over the calibrated scorer. `1.0` is equivalent to the legacy `coding_agent` profile. |
+| `0.5` (default) | no | Balanced. Single high-impact axis clears the threshold deterministically; derived from SWE-Bench Pro calibration. |
+| `0.7` – `0.9` | yes | Classifier-assisted. Low-confidence scorer outputs go to the LLM classifier before falling back to the default tier. |
+| `1.0` | yes (required) | Classifier-driven. Equivalent to the legacy `coding_agent` profile. |
 
 The dimensions-vs-llm-classifier split is dataset-dependent — measure it in
 production via `routing_decisions.cascade` on `/v1/stats` rather than relying on
 priors from this doc.
+
+### Calibrating the threshold from run data
+
+The default `0.5` was derived from SWE-Bench Pro Python-75 calibration. To
+tune for a different task set or model pair, follow this minimum-data path.
+
+**What you need**
+
+| Run | Coverage | Purpose |
+|---|---|---|
+| Pure-strong | ~40–75 representative tasks | Baseline outcomes + signal features |
+| Pure-weak | ~20 tasks (sampled from strong results) | Counterfactual outcomes |
+
+Neither run needs to cover the full task set. A few dozen strong tasks gives
+enough outcome diversity; the weak probe only needs to cover the interesting
+quadrant candidates identified from those strong results.
+
+**How to sample the weak probe set**
+
+Stratify the pure-strong results across four quadrant candidates before running weak:
+
+| Category | Criterion | Count | Value |
+|---|---|---|---|
+| Easy + clean | Strong passes, small diff, clear spec | ~5 | Establishes SAFE floor |
+| Easy + tricky | Strong passes, subtle logic | ~5 | Catches LOSS false-positives |
+| Hard + structural | Strong fails, large multi-file diff | ~5 | HARD noise baseline |
+| Hard + localized | Strong fails, small targeted fix | ~5 | Best RESCUE signal |
+
+Sample across repos and diff sizes — don't over-represent one project.
+
+**Building RESCUE / LOSS quadrants**
+
+From the overlap tasks (those with both strong and weak results):
+
+- `RESCUE` = strong-fail ∩ weak-pass → escalation is beneficial here
+- `LOSS`   = strong-pass ∩ weak-fail → do NOT escalate here
+- `SAFE`   = both pass
+- `HARD`   = both fail
+
+**Running the sweep**
+
+Three scripts in `benchmark/calibration/cascade/` form the pipeline:
+
+| Script | Input | Output | What it does |
+|---|---|---|---|
+| `signal_extractor.py` | Harbor task dir (JSONL trajectory) | `ToolResultSignal` per turn | Replays a claude-code session, emitting the same signal the cascade picker would have seen at each turn (write/edit/read counts, severity, tests passed, etc.) |
+| `calibrate.py` | Harbor run dirs (one per arm) | `per_task.jsonl`, `per_turn.jsonl` | Reads `result.json` + trajectory JSONL for each task in each arm. Calls `signal_extractor` to build per-turn signals, then writes one record per task (outcome + features) and one record per turn (signal snapshot). Also prints RESCUE/LOSS/SAFE/HARD quadrant counts. |
+| `sweep.py` | `per_task.jsonl`, `per_turn.jsonl` | Console table | Replays the per-turn signals through a set of escalation policies and scores each: pass%, escalation rate. The best-scoring policy that keeps escalation rate reasonable is your calibrated threshold. |
+
+```bash
+cd benchmark/calibration/cascade
+python calibrate.py \
+  --strong-run-dir /tmp/runs/your_strong_run \
+  --weak-run-dir /tmp/runs/your_weak_probe
+python sweep.py
+```
+
+`calibrate.py` writes `per_task.jsonl` and `per_turn.jsonl`. `sweep.py`
+prints the policy score table; pick the best row from that output.
+
+Pick the policy whose pass% beats `always_stay` with an acceptable
+escalation rate. Translate it to a `confidence_threshold` value: a policy
+that escalates ~20% of tasks maps roughly to `confidence_threshold: 0.5`
+with `cascade_strong_default`.
+
+Even 15–20 probe tasks produce a stable result because signal features are
+extracted from the strong-arm trajectories, which are available for all
+tasks from the pure-strong run.
+
+**Caveat on weak outcomes in cascade vs. pure-weak**
+
+In cascade, the weak model may inherit partial context from the strong arm
+(conversation history up to the escalation point). Pure-weak runs start
+fresh, so RESCUE is a conservative lower bound — weak performs at least as
+well in cascade as it does alone.
 
 ### Rate-limit isolation (production caveat)
 
@@ -146,7 +222,7 @@ profiles:
   smart-cascade:
     type: cascade
     picker: cascade_strong_default        # or cascade_weak_default
-    confidence_threshold: 0.7              # default; range [0.0, 1.0]
+    confidence_threshold: 0.5              # default; range [0.0, 1.0]
     signal_recent_window: 3                # Rust sliding-window for recent_* counts
     fallback_target_on_evict: strong       # required; see Context-Window Handling
     strong: strong                         # target id
