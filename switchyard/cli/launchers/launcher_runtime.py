@@ -13,12 +13,16 @@ import threading
 import time
 import urllib.request
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import uvicorn
 
 from switchyard.cli.config.user_config import get_user_config_dir
 from switchyard.lib.route_table import SwitchyardApp
 from switchyard.server.switchyard_app import build_switchyard_app
+
+if TYPE_CHECKING:
+    from switchyard.lib.profiles.deterministic_routing_config import DeterministicRoutingConfig
 
 _debug_file_handler: logging.FileHandler | None = None
 log = logging.getLogger(__name__)
@@ -215,34 +219,134 @@ def stdin_is_tty() -> bool:
         return False
 
 
+def passthrough_strategy_summary(model: str) -> str:
+    """Return the strategy summary string for a single-model passthrough."""
+    return f"passthrough → {model}"
+
+
+def routing_profiles_strategy_summary(routing_profiles: str, default_model: str) -> str:
+    """Return the strategy summary for the default route in a routing-profiles launch.
+
+    Parses the YAML to find the default route (first key) and describes its type.
+    Falls back to ``routing-profiles: <default_model>`` if parsing fails.
+    """
+    try:
+        from collections.abc import Mapping as _Mapping
+        from importlib import import_module
+        yaml = import_module("yaml")
+        raw = yaml.safe_load(Path(routing_profiles).read_text())
+        routes = raw.get("routes") if isinstance(raw, dict) else None
+        if isinstance(routes, _Mapping) and routes:
+            first_key = next(iter(routes))
+            route = routes[first_key]
+            route_type = route.get("type") if isinstance(route, _Mapping) else None
+            if isinstance(route_type, str):
+                return _route_type_summary(route_type.lower().replace("-", "_"), route, first_key)
+    except Exception:
+        pass
+    return f"routing-profiles: {default_model}"
+
+
+def _route_type_summary(route_type: str, route: object, route_key: str) -> str:
+    """Describe a single route by type for the startup banner."""
+    from collections.abc import Mapping as _Mapping
+    r = route if isinstance(route, _Mapping) else {}
+
+    def _model(tier: object) -> str:
+        return tier.get("model", "") if isinstance(tier, _Mapping) else ""
+
+    def _classifier_part(r: _Mapping) -> str:  # type: ignore[type-arg]
+        clf = r.get("classifier")
+        m = _model(clf)
+        return f", llm-classifier={m}" if m else ""
+
+    if route_type == "cascade":
+        clf = _classifier_part(r)
+        threshold = r.get("confidence_threshold")
+        threshold_part = f", confidence_threshold={threshold}" if threshold is not None else ""
+        return f"cascade: strong={_model(r.get('strong'))}, weak={_model(r.get('weak'))}{clf}{threshold_part}"
+    if route_type in ("deterministic", "llm_classifier"):
+        clf = _classifier_part(r)
+        profile = r.get("profile")
+        profile_part = f", profile={profile}" if profile else ""
+        return f"llm-classifier: strong={_model(r.get('strong'))}, weak={_model(r.get('weak'))}{clf}{profile_part}"
+    if route_type == "plan_execute":
+        cadence = r.get("cadence_n")
+        cadence_part = f", cadence_n={cadence}" if cadence is not None else ""
+        return f"plan-execute: strong={_model(r.get('strong'))}, weak={_model(r.get('weak'))}{cadence_part}"
+    if route_type == "random_routing":
+        p = r.get("strong_probability", "")
+        return f"random-routing: strong={_model(r.get('strong'))}, weak={_model(r.get('weak'))}, p_strong={p}"
+    if route_type in ("model", "passthrough"):
+        target = r.get("model") or r.get("target") or route_key
+        return f"passthrough → {target}"
+    return f"{route_type}: {route_key}"
+
+
+def deterministic_strategy_summary(config: DeterministicRoutingConfig) -> str:
+    """Return the strategy summary string for a deterministic (LLM-classifier) launch."""
+    return (
+        f"llm-classifier: classifier={config.classifier.model}, "
+        f"strong={config.strong.model}, weak={config.weak.model}, "
+        f"profile={config.profile_name}"
+    )
+
+
+def _format_strategy_lines(summary: str) -> list[str]:
+    """Expand a strategy summary string into one or more banner lines.
+
+    ``type: k1=v1, k2=v2`` → type on first line, each k=v pair indented.
+    ``passthrough → model`` → single line (no key=value pairs to split).
+    """
+    col = "  routing   "  # label column: 2 indent + 7 label + 3 gap = 12 chars
+    pad = " " * len(col)
+    if ": " not in summary:
+        return [f"{col}{summary}"]
+    route_type, rest = summary.split(": ", 1)
+    pairs = [p.strip() for p in rest.split(", ") if p.strip()]
+    return [f"{col}{route_type}", *(f"{pad}{p}" for p in pairs)]
+
+
 def print_ready_banner(
     *,
     port: int,
     display_model: str,
     log_path: Path | None = None,
     strategy_summary: str | None = None,
+    profile_routes: list[str] | None = None,
+    default_route: str | None = None,
 ) -> None:
-    """Write proxy/stats details to stderr before the child takes over.
-
-    ``strategy_summary`` (e.g. ``"plan-execute: planner=Opus, executor=Nemotron,
-    cadence=2"``) renders as an extra line under the ready row when the
-    launcher selected a non-passthrough routing strategy. Omit for the
-    single-model passthrough path.
-    """
+    """Write proxy/stats/routing details to stderr before the child takes over."""
     base = f"http://127.0.0.1:{port}"
-    lines = [
-        "",
-        f"  switchyard ready → {display_model}",
-    ]
+    sep = "  " + "─" * 58
+
+    lines: list[str] = ["", sep, f"  switchyard ready → {display_model}"]
+
     if strategy_summary:
-        lines.append(f"    strategy: {strategy_summary}")
-    lines.extend([
-        f"    proxy:  {base}",
-        f"    stats:  curl -s {base}/v1/routing/stats | python3 -m json.tool",
-    ])
+        lines.append("")
+        lines.extend(_format_strategy_lines(strategy_summary))
+
+    if profile_routes:
+        lines.append("")
+        shown, rest = profile_routes[:5], profile_routes[5:]
+        for i, route in enumerate(shown):
+            marker = "* " if route == default_route else "  "
+            default_tag = "  (default)" if route == default_route else ""
+            prefix = "  routes    " if i == 0 else " " * len("  routes    ")
+            lines.append(f"{prefix}{marker}{route}{default_tag}")
+        if rest:
+            lines.append(f"{' ' * len('  routes    ')}  … +{len(rest)} more")
+
+    lines += [
+        "",
+        f"  proxy     {base}",
+        f"  models    curl -s {base}/v1/models",
+        f"  stats     curl -s {base}/v1/routing/stats | python3 -m json.tool",
+    ]
     if log_path is not None:
-        lines.append(f"    debug:  {log_path}")
-    lines.append("")
+        lines.append(f"  debug     {log_path}")
+    lines += [sep, ""]
+
     sys.stderr.write("\n".join(lines) + "\n")
     sys.stderr.flush()
 

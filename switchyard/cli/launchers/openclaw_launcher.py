@@ -60,9 +60,12 @@ from switchyard.cli.launchers.launch_intake_config import (
 )
 from switchyard.cli.launchers.launcher_runtime import (
     configure_debug_file_logging,
+    deterministic_strategy_summary,
     find_free_port,
+    passthrough_strategy_summary,
     print_ready_banner,
     print_startup_failure,
+    routing_profiles_strategy_summary,
     silence_launch_loggers,
     spawn_proxy_thread,
     stdin_is_tty,
@@ -432,23 +435,24 @@ def _run_openclaw_with_switchyard(
         logger.info("proxy ready on port %d", resolved_port)
         if intake is not None:
             print_intake_warning()
+        from switchyard.lib.route_table import RouteTable
+        table = switchyard if isinstance(switchyard, RouteTable) else None
         print_ready_banner(
             port=resolved_port,
             display_model=display_model,
             log_path=log_path,
             strategy_summary=strategy_summary,
+            profile_routes=table.registered_models() if table is not None else None,
+            default_route=table.default_model() if table is not None else None,
         )
 
         if stdin_is_tty():
-            from switchyard.lib.route_table import RouteTable
-            table = (
-                switchyard if isinstance(switchyard, RouteTable) else None
-            )
             footer = LiveStatsFooter(
                 stats,
                 display_model,
                 ProxyHealthMonitor(resolved_port),
                 table=table,
+                strategy_label=strategy_summary.split(":")[0].strip() if strategy_summary else None,
             )
             return ShellTUI(
                 command=_openclaw_command(openclaw_bin, openclaw_args),
@@ -564,6 +568,11 @@ def launch_openclaw(
                 primary_model_id=model,
             ))
             catalog_seen.add(model_id)
+    strategy_summary = (
+        routing_profiles_strategy_summary(routing_profiles, model)
+        if routing_profiles is not None
+        else passthrough_strategy_summary(model)
+    )
     return _run_openclaw_with_switchyard(
         app,
         display_model=model,
@@ -572,6 +581,7 @@ def launch_openclaw(
         stats=stats,
         catalog_entries=catalog_entries,
         intake=intake,
+        strategy_summary=strategy_summary,
     )
 
 
@@ -685,9 +695,5 @@ def launch_openclaw_deterministic_routing(
         stats=stats,
         catalog_entries=catalog_entries,
         intake=intake,
-        strategy_summary=(
-            f"deterministic: classifier={config.classifier.model}, "
-            f"strong={config.strong.model}, weak={config.weak.model}, "
-            f"profile={config.profile_name}"
-        ),
+        strategy_summary=deterministic_strategy_summary(config),
     )

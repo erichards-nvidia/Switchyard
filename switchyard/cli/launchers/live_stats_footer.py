@@ -29,11 +29,13 @@ class LiveStatsFooter:
         health: ProxyHealthMonitor,
         *,
         table: RouteTable | None = None,
+        strategy_label: str | None = None,
     ) -> None:
         self._stats = stats
         self._default_model_short = model.rsplit("/", 1)[-1]
         self._health = health
         self._table = table
+        self._strategy_label = strategy_label
         # Ordered list of models seen in traffic so far. Grows as new tiers
         # receive their first request; order is first-seen, which keeps the
         # display stable across renders.
@@ -63,8 +65,13 @@ class LiveStatsFooter:
         h_str, h_w = self._health.indicator
 
         req_label = f"{req:,} req" + (f" ({errs} err)" if errs else "")
-        prefix = f" switchyard · {req_label}"
-        styled = f"\x1b[2m{prefix}\x1b[0m"
+        strategy_part = f" [{self._strategy_label}]" if self._strategy_label else ""
+        prefix = f" switchyard{strategy_part} · {req_label}"
+        styled = (
+            "\x1b[2m switchyard\x1b[0m"
+            + (f"\x1b[2m [{self._strategy_label}]\x1b[0m" if self._strategy_label else "")
+            + f"\x1b[2m · {req_label}\x1b[0m"
+        )
 
         in_p, in_s = f" · {prompt:,} in", f" · \x1b[96m{prompt:,}\x1b[0m in"
         out_p, out_s = f"  {completion:,} out", f"  \x1b[92m{completion:,}\x1b[0m out"

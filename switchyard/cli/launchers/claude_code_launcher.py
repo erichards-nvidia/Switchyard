@@ -50,9 +50,12 @@ from switchyard.cli.launchers.launch_intake_config import (
 )
 from switchyard.cli.launchers.launcher_runtime import (
     configure_debug_file_logging,
+    deterministic_strategy_summary,
     find_free_port,
+    passthrough_strategy_summary,
     print_ready_banner,
     print_startup_failure,
+    routing_profiles_strategy_summary,
     silence_launch_loggers,
     spawn_proxy_thread,
     stdin_is_tty,
@@ -354,11 +357,15 @@ def _run_claude_with_switchyard(
         logger.info("proxy ready on port %d", resolved_port)
         if intake is not None:
             print_intake_warning()
+        from switchyard.lib.route_table import RouteTable
+        table = switchyard if isinstance(switchyard, RouteTable) else None
         print_ready_banner(
             port=resolved_port,
             display_model=display_model,
             log_path=log_path,
             strategy_summary=strategy_summary,
+            profile_routes=table.registered_models() if table is not None else None,
+            default_route=table.default_model() if table is not None else None,
         )
 
         health = ProxyHealthMonitor(resolved_port)
@@ -376,12 +383,9 @@ def _run_claude_with_switchyard(
             env_overrides.get("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"),
         )
         if stdin_is_tty():
-            from switchyard.lib.route_table import RouteTable
-            table = (
-                switchyard if isinstance(switchyard, RouteTable) else None
-            )
             footer = LiveStatsFooter(
                 stats, display_model, health, table=table,
+                strategy_label=strategy_summary.split(":")[0].strip() if strategy_summary else None,
             )
             tui = ShellTUI(
                 command=[claude_bin, *claude_args],
@@ -459,6 +463,11 @@ def launch_claude(
         for warning in yaml_table.model_listing_warnings():
             table.add_model_listing_warning(warning)
         app = table
+    strategy_summary = (
+        routing_profiles_strategy_summary(routing_profiles, model)
+        if routing_profiles is not None
+        else passthrough_strategy_summary(model)
+    )
     return _run_claude_with_switchyard(
         app,
         display_model=model,
@@ -466,6 +475,7 @@ def launch_claude(
         claude_args=claude_args,
         stats=stats,
         intake=intake,
+        strategy_summary=strategy_summary,
     )
 
 
@@ -524,9 +534,5 @@ def launch_claude_deterministic_routing(
         claude_args=claude_args,
         stats=stats,
         intake=intake,
-        strategy_summary=(
-            f"deterministic: classifier={config.classifier.model}, "
-            f"strong={config.strong.model}, weak={config.weak.model}, "
-            f"profile={config.profile_name}"
-        ),
+        strategy_summary=deterministic_strategy_summary(config),
     )
