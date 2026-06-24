@@ -1,4 +1,4 @@
-# Latency Service Routing Design
+# Latency Service Routing
 
 The **latency-aware router** (`type: latency_service`) routes each request to one of
 several equivalent endpoints, biasing traffic toward whichever endpoint a central
@@ -21,7 +21,7 @@ want Switchyard to:
 - retry on a different endpoint when one fails — without the client ever seeing it.
 
 If you only have a single backend, use `passthrough`. If you want a fixed weighted
-strong/weak split for benchmarking, use `random_routing`.
+strong/weak split for benchmarking, use [Random Routing](random_routing.md).
 
 ## Architecture
 
@@ -183,7 +183,7 @@ is 2, so 3 attempts). On each attempt:
    latency before surfacing the same status. (Context-window overflow surfaces as a `400`
    here and is also passed straight through — the `latency_service` route does not
    participate in the chain-level evict-and-retry described in
-   [Context-Window Handling](context_window.md).)
+   [Context-Window Handling](../context_window.md).)
 
 If an attempt succeeds **after** at least one failure, the router records a
 `retry_recovered` outcome — direct evidence the steering logic rescued a request that
@@ -297,7 +297,7 @@ The backend publishes its in-memory health cache and poll-loop health to `/metri
 | `switchyard_affinity_hits_total` | counter | Turns served by an existing session-affinity pin (warm reuse). **Emitted only when `session_affinity` is on.** |
 | `switchyard_affinity_misses_total` | counter | First/unpinnable turns routed by the latency-aware picker while affinity was on. Reuse rate = `hits / (hits + misses)`. **Emitted only when `session_affinity` is on.** |
 
-See the [Metrics Reference](metrics_reference.md) for full label semantics, PromQL recipes
+See the [Metrics Reference](../metrics_reference.md) for full label semantics, PromQL recipes
 (traffic share per endpoint, retry-rescue rate), and a triage cheatsheet.
 
 ### Per-event error log (Loki)

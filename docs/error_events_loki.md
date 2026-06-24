@@ -7,7 +7,7 @@ audit, replay, or a "what failed and when" panel, Switchyard also emits a struct
 hand-off for whoever wires those events into Loki and builds the Grafana panels.
 
 See also the observability section of the
-[Latency Service Routing design](latency_service_routing_design.md) and the
+[Latency Service Routing](routing_algorithms/latency_service_routing.md) and the
 [Metrics Reference](metrics_reference.md) for the aggregate counter this log joins to.
 
 ## The data contract

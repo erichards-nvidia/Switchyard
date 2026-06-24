@@ -237,7 +237,7 @@ profiles:
 ```
 
 `fallback_target_on_evict` is required and must reference one of the
-declared target ids. See [Context-Window Handling](context_window.md) for
+declared target ids. See [Context-Window Handling](../context_window.md) for
 exception types and error envelopes.
 
 ---
@@ -279,7 +279,8 @@ curl -s http://localhost:4000/v1/stats > routing_stats_final.json
 
 - **Single-model deployments.** Use
   `PassthroughProfileConfig(...).build()` wrapped by `ProfileSwitchyard`.
-- **Probabilistic A/B splits.** Use a v2 `type: random-routing` profile —
+- **Probabilistic A/B splits.** Use
+  [Random Routing](random_routing.md) (`type: random-routing` in v2 configs) —
   the cascade's signals are wasted on a fixed traffic ratio.
 - **No tool-result history.** Cascade needs meaningful tool-call traffic to
   populate `ToolResultSignal`. For pure chat-completion workloads every
@@ -289,7 +290,7 @@ curl -s http://localhost:4000/v1/stats > routing_stats_final.json
 
 ## Related
 
-- [Architecture](architecture.md) — the four-role chain and where
+- [Architecture](../architecture.md) — the four-role chain and where
   `CascadeRequestProcessor` slots in.
-- [Metrics Reference](metrics_reference.md) — Prometheus labels for
+- [Metrics Reference](../metrics_reference.md) — Prometheus labels for
   per-tier request and token rates.

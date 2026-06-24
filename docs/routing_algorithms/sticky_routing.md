@@ -1,13 +1,13 @@
-# Session Affinity (Sticky Routing)
+# Sticky Routing
 
 By default, routing is recomputed on every request, so a single task can hop
 between models mid-conversation — which throws away the upstream prompt/KV cache
 and, on the classifier router, pays for an LLM classifier call every turn.
 
-**Session affinity** pins the routing decision for a conversation and reuses it
-for later turns, so a task stays on one model/tier. Deterministic
-LLM-classifier routes can optionally delay that pin for a fixed number of warmup
-turns before committing to a tier.
+**Sticky routing** pins the routing decision for a conversation and reuses it
+for later turns, so a task stays on one model/tier. The route config field is
+`session_affinity`, and deterministic LLM-classifier routes can optionally delay
+that pin for a fixed number of warmup turns before committing to a tier.
 
 ## How a conversation is identified
 

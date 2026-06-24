@@ -114,6 +114,16 @@ All route types work with both [Path A](#path-a--server-mode) and
 [Path B](#path-b--agent-launcher). Declare a type in your YAML, run
 `switchyard --routing-profiles routes.yaml -- configure`, then `serve` or `launch` as above.
 
+### Supported routing algorithms
+
+| Algorithm | What it does | Config |
+|---|---|---|
+| [Random Routing](routing_algorithms/random_routing.md) | Fixed strong/weak traffic split. Good for A/B tests and baselines. | `random_routing` |
+| [LLM Classifier Routing](routing_algorithms/llm_classifier_routing.md) | Classifier model chooses `weak` or `strong` per request. | `deterministic` |
+| [Cascade Routing](routing_algorithms/cascade_routing.md) | Tool-result signals choose `weak` or `strong`; optional classifier for unclear cases. | `cascade` |
+| [Latency Service Routing](routing_algorithms/latency_service_routing.md) | Chooses the healthiest, lowest-latency endpoint for a model. | `latency_service` |
+| [Sticky Routing](routing_algorithms/sticky_routing.md) | Keeps supported multi-turn conversations on one tier or endpoint. | `session_affinity` |
+
 ### Random routing
 
 Route a fraction of requests to a stronger model:
@@ -135,6 +145,9 @@ routes:
     fallback_target_on_evict: strong
 ```
 
+See [Random Routing](routing_algorithms/random_routing.md) for the algorithm,
+config examples, and tuning guidance.
+
 ### Cascade routing
 
 Picks strong or weak per request from tool-result-history signals — strong handles
@@ -152,10 +165,10 @@ routes:
       model: nvidia/moonshotai/kimi-k2.5
     weak:
       model: nvidia/nvidia/nemotron-3-super-v3
-    # classifier:  # optional — omit to use signals only; see cascade_routing.md
+    # classifier:  # optional — omit to use signals only; see routing_algorithms/cascade_routing.md
 ```
 
-See [Cascade Routing](cascade_routing.md) for picker layers, signal dimensions,
+See [Cascade Routing](routing_algorithms/cascade_routing.md) for picker layers, signal dimensions,
 and calibration data.
 
 ### LLM-as-classifier routing
@@ -194,6 +207,9 @@ routes:
 to use the default. `classifier.max_request_chars` limits how much serialized request context is
 sent to the classifier before truncation, which is useful for cost control and reproducible
 evaluation runs.
+
+See [LLM Classifier Routing](routing_algorithms/llm_classifier_routing.md) for the
+algorithm, profile policies, and enablement details.
 
 #### Serving the weak tier from your own endpoint
 
@@ -370,4 +386,8 @@ uv run mypy switchyard
 
 - [CLI Reference](cli_reference.md) — full flag reference for every verb
 - [Architecture](architecture.md) — the four-role chain and protocol translation
-- [Cascade Routing](cascade_routing.md) — picker layers, signal dimensions, calibration
+- [Random Routing](routing_algorithms/random_routing.md) — fixed strong/weak split routing
+- [LLM Classifier Routing](routing_algorithms/llm_classifier_routing.md) — classifier-driven strong/weak routing
+- [Cascade Routing](routing_algorithms/cascade_routing.md) — picker layers, signal dimensions, calibration
+- [Latency Service Routing](routing_algorithms/latency_service_routing.md) — health and latency-aware endpoint routing
+- [Sticky Routing](routing_algorithms/sticky_routing.md) — conversation-level route affinity
