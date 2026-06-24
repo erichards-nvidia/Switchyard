@@ -224,6 +224,24 @@ async def test_request_processor_fail_open_stamps_abstain_signals() -> None:
     assert signals.reason_code is ReasonCode.AMBIGUOUS
 
 
+async def test_fail_open_annotates_signals_dump(capsys: pytest.CaptureFixture[str]) -> None:
+    fake = _FakeClassifierClient(RuntimeError("upstream timeout"))
+    processor = LLMClassifierRequestProcessor(
+        LLMClassifierConfig(model="router-model", dump_signals_to_stderr=True),
+        client=fake,
+    )
+    await processor.process(ProxyContext(), _request())
+
+    line = next(
+        ln for ln in capsys.readouterr().err.splitlines()
+        if ln.startswith("classifier_signals=")
+    )
+    payload = json.loads(line.removeprefix("classifier_signals="))
+    assert payload["fail_open"] is True
+    assert "upstream timeout" in payload["error"]
+    assert payload["abstain"] is True
+
+
 async def test_request_processor_fail_closed_raises() -> None:
     fake = _FakeClassifierClient(RuntimeError("boom"))
     processor = LLMClassifierRequestProcessor(

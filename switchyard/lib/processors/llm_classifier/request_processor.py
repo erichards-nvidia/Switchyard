@@ -380,7 +380,9 @@ class LLMClassifierRequestProcessor:
             signals = self._signal_schema.make_abstain(
                 self._config.fallback_recommended_tier,
             )
+            _fail_open_exc: Exception | None = exc
         else:
+            _fail_open_exc = None
             if self._stats_accumulator is not None:
                 await self._record_classifier_call(
                     usage=completion.usage,
@@ -403,6 +405,9 @@ class LLMClassifierRequestProcessor:
             except Exception:
                 signals_payload = {"abstain": True}
             signals_payload["policy_tier"] = signals.policy_tier().value
+            if _fail_open_exc is not None:
+                signals_payload["fail_open"] = True
+                signals_payload["error"] = str(_fail_open_exc)[:200]
             sys.stderr.write(
                 f"classifier_signals={json.dumps(signals_payload, sort_keys=True)}\n"
             )
