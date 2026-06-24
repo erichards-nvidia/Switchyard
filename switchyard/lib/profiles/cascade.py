@@ -15,11 +15,11 @@ from switchyard.lib.processors.cascade_request_processor import (
     TierPicker,
 )
 from switchyard.lib.processors.reasoning_hint import model_accepts_reasoning_hint
-from switchyard.lib.profiles._chain import ComponentChainProfile
 from switchyard.lib.profiles.cascade_config import (
     CascadeConfig,
     ClassifierConfig,
 )
+from switchyard.lib.profiles.chain import ComponentChainProfile
 from switchyard.lib.profiles.table import profile_config
 from switchyard.lib.roles import LLMBackend
 

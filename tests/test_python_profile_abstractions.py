@@ -17,7 +17,7 @@ from switchyard import (
     profile_config,
     profile_config_type,
 )
-from switchyard.lib.profiles._chain import ComponentChainProfile
+from switchyard.lib.profiles.chain import ComponentChainProfile
 from switchyard.lib.profiles.table import (
     lookup_profile_config,
     register_profile_config,
@@ -126,10 +126,34 @@ class _AlwaysOverflowBackend(LLMBackend):
         raise error
 
 
-def _request() -> ChatRequest:
+class _OverflowWeakBackend(LLMBackend):
+    """Overflows on 'weak', succeeds on any other target."""
+
+    def __init__(self) -> None:
+        self.calls: list[str | None] = []
+
+    @property
+    def supported_request_types(self) -> list[ChatRequestType]:
+        return [ChatRequestType.OPENAI_CHAT]
+
+    async def call(self, ctx: ProxyContext, request: ChatRequest) -> ChatResponse:
+        self.calls.append(ctx.selected_target)
+        if ctx.selected_target == "weak":
+            error = SwitchyardContextWindowExceededError("weak overflowed")
+            error.target_id = "weak"
+            raise error
+        return ChatResponse.openai_completion({
+            "id": "chain-ok",
+            "object": "chat.completion",
+            "model": request.model,
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+        })
+
+
+def _request(*, msg: str = "hi") -> ChatRequest:
     return ChatRequest.openai_chat({
         "model": "client/model",
-        "messages": [{"role": "user", "content": "hi"}],
+        "messages": [{"role": "user", "content": msg}],
     })
 
 
@@ -193,6 +217,68 @@ async def test_component_chain_raises_pool_exhausted_when_fallback_overflows() -
     assert backend.calls == ["weak", "strong"]
     assert excinfo.value.last_target_id == "strong"
     assert excinfo.value.reason == "all attempted targets returned context-window overflow"
+
+
+async def test_session_eviction_skips_evicted_target_on_subsequent_turn() -> None:
+    """After weak overflows in turn 1, turn 2 of the same session skips weak entirely."""
+    backend = _OverflowWeakBackend()
+    profile = ComponentChainProfile(
+        request_processors=[_PickWeakProcessor()],
+        backend=backend,
+        fallback_target_on_evict="strong",
+    )
+    request = _request(msg="hi")
+
+    # Turn 1: weak overflows → fallback to strong.
+    await profile.run(ProfileInput(request))
+    assert backend.calls == ["weak", "strong"]
+
+    backend.calls.clear()
+
+    # Turn 2: same session → weak is pre-empted, strong called directly.
+    await profile.run(ProfileInput(request))
+    assert backend.calls == ["strong"]
+
+
+async def test_session_eviction_records_fallback_target_after_pool_exhaustion() -> None:
+    """Both targets are written to session cache when pool is exhausted."""
+    from switchyard.lib.session_key import session_key_from_body
+
+    backend = _AlwaysOverflowBackend()
+    profile = ComponentChainProfile(
+        request_processors=[_PickWeakProcessor()],
+        backend=backend,
+        fallback_target_on_evict="strong",
+    )
+    request = _request(msg="session-pool")
+
+    with pytest.raises(SwitchyardContextPoolExhaustedError):
+        await profile.run(ProfileInput(request))
+
+    assert profile._session_evictions is not None
+    session_key = session_key_from_body(request.body)
+    recorded = profile._session_evictions.get(session_key) or frozenset()
+    assert "weak" in recorded
+    assert "strong" in recorded
+
+
+async def test_session_eviction_does_not_bleed_between_sessions() -> None:
+    """Eviction in one session does not affect a different session."""
+    backend = _OverflowWeakBackend()
+    profile = ComponentChainProfile(
+        request_processors=[_PickWeakProcessor()],
+        backend=backend,
+        fallback_target_on_evict="strong",
+    )
+
+    # Session A: weak overflows → evicted for session A.
+    await profile.run(ProfileInput(_request(msg="session-a")))
+
+    backend.calls.clear()
+
+    # Session B (different first message → different session key): weak is tried.
+    await profile.run(ProfileInput(_request(msg="session-b")))
+    assert backend.calls == ["weak", "strong"]
 
 
 def test_profile_config_decorator_accepts_existing_dataclass() -> None:

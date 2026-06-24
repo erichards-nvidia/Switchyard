@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Private helpers for profile-owned chains built from existing components."""
+"""Chain runtime helpers for profile-owned component pipelines."""
 
 from __future__ import annotations
 
@@ -11,6 +11,9 @@ from typing import Any, cast
 
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.roles import LLMBackend
+from switchyard.lib.session_affinity import CTX_SESSION_KEY
+from switchyard.lib.session_cache import SessionCache
+from switchyard.lib.session_key import session_key_from_body
 from switchyard.lib.stats_accumulator import StatsAccumulator
 from switchyard_rust.core import (
     ChatRequest,
@@ -66,6 +69,11 @@ class ComponentChainProfile:
     directly while older component logic is still being moved into profiles.
     """
 
+    #: LRU cap for the session eviction cache. Without a bound, a long-running
+    #: server accumulates one entry per unique conversation indefinitely; the LRU
+    #: evicts the oldest sessions when full, so active conversations are retained.
+    _SESSION_CACHE_MAX = 1024
+
     def __init__(
         self,
         *,
@@ -79,6 +87,11 @@ class ComponentChainProfile:
         self._backend = backend
         self._response_processors = tuple(response_processors)
         self._fallback_target_on_evict = fallback_target_on_evict
+        # Maps session key → frozenset of target IDs that overflowed for that session.
+        # Only allocated when eviction is configured; None otherwise.
+        self._session_evictions: SessionCache | None = (
+            SessionCache(self._SESSION_CACHE_MAX) if fallback_target_on_evict is not None else None
+        )
 
     def iter_components(self) -> list[object]:
         """Return lifecycle components in startup order."""
@@ -187,12 +200,21 @@ class ComponentChainProfile:
     ) -> ChatResponse:
         """Execute the complete profile lifecycle with an existing context."""
         processed = await self.process_with_context(input, ctx)
+        session_key: str | None = None
+        if self._session_evictions is not None:
+            session_key = _derive_session_key(ctx, input.request)
+            session_evicted: frozenset[str] = self._session_evictions.get(session_key) or frozenset()
+            if session_evicted:
+                merged = set(processed.evicted_targets) | session_evicted
+                processed.evicted_targets = tuple(sorted(merged))
+                processed.sync_to_context()
+                self._rewrite_evicted_pick(processed)
         try:
             return await self._call_backend_stage(processed)
         except SwitchyardContextWindowExceededError as error:
             if self._fallback_target_on_evict is None:
                 raise
-            return await self._retry_after_context_overflow(processed, error)
+            return await self._retry_after_context_overflow(processed, error, session_key)
 
     async def _call_backend_stage(
         self,
@@ -218,19 +240,29 @@ class ComponentChainProfile:
         self,
         processed: ChainProcessedRequest,
         error: BaseException,
+        session_key: str | None = None,
     ) -> ChatResponse:
         """Record an evicted target, rewrite to fallback, and retry once."""
-        target_id = _overflow_target_id(processed, error)
-        if target_id is not None:
+
+        def record_eviction(target_id: str | None) -> None:
+            if target_id is None:
+                return
             evicted = set(processed.evicted_targets)
             evicted.add(target_id)
             processed.evicted_targets = tuple(sorted(evicted))
             processed.sync_to_context()
+            if session_key is not None and self._session_evictions is not None:
+                prior: frozenset[str] = self._session_evictions.get(session_key) or frozenset()
+                self._session_evictions.put(session_key, prior | {target_id})
+
+        record_eviction(_overflow_target_id(processed, error))
         self._rewrite_evicted_pick(processed)
         try:
             return await self._call_backend_stage(processed)
         except SwitchyardContextWindowExceededError as second:
-            last_target = _overflow_target_id(processed, second) or "unknown"
+            second_target = _overflow_target_id(processed, second)
+            record_eviction(second_target)
+            last_target = second_target or "unknown"
             reason = "all attempted targets returned context-window overflow"
             pool_error = SwitchyardContextPoolExhaustedError(
                 f"context pool exhausted after target {last_target}: {reason}"
@@ -246,6 +278,16 @@ class ComponentChainProfile:
         if (selected is not None and selected in evicted) or (not selected and evicted):
             processed.selected_target = self._fallback_target_on_evict
             processed.sync_to_context()
+
+
+def _derive_session_key(ctx: ProxyContext, request: ChatRequest) -> str:
+    """Return the session key for this request, memoized on ctx."""
+    cached = ctx.metadata.get(CTX_SESSION_KEY)
+    if isinstance(cached, str):
+        return cached
+    key = session_key_from_body(request.body)
+    ctx.metadata[CTX_SESSION_KEY] = key
+    return key
 
 
 def _context_from_input(input: ProfileInput) -> ProxyContext:

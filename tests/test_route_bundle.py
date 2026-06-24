@@ -1167,7 +1167,7 @@ class TestCascadeRouteType:
         from switchyard.lib.processors.cascade_request_processor import (
             CascadeRequestProcessor,
         )
-        from switchyard.lib.profiles._chain import ComponentChainProfile
+        from switchyard.lib.profiles.chain import ComponentChainProfile
         from switchyard.lib.stats_accumulator import StatsAccumulator
         from switchyard_rust.profiles import ProfileInput
 

@@ -12,7 +12,7 @@ from switchyard.lib.processors.llm_classifier.presets import (
     PROFILE_FACTORIES,
     resolve_classifier_prompt,
 )
-from switchyard.lib.profiles._chain import ComponentChainProfile
+from switchyard.lib.profiles.chain import ComponentChainProfile
 from switchyard.lib.profiles.deterministic_routing_config import (
     DEFAULT_DETERMINISTIC_TIER_TIMEOUT_S,
     DeterministicRoutingConfig,

@@ -17,7 +17,7 @@ from openai.types.chat.chat_completion_chunk import ChoiceDelta
 from openai.types.chat.chat_completion_message import ChatCompletionMessage
 
 from switchyard.lib.chat_response.openai_chat import ResponseStream
-from switchyard.lib.profiles._chain import _context_from_input
+from switchyard.lib.profiles.chain import _context_from_input
 from switchyard.lib.profiles.table import profile_config
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.stats_accumulator import StatsAccumulator

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any, Self
 
-from switchyard.lib.profiles._chain import ComponentChainProfile
+from switchyard.lib.profiles.chain import ComponentChainProfile
 from switchyard.lib.profiles.plan_execute_config import PlanExecuteConfig
 from switchyard.lib.profiles.table import profile_config
 from switchyard.lib.proxy_context import ProxyContext

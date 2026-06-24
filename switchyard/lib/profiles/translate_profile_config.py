@@ -16,7 +16,7 @@ from switchyard.lib.processors.format_translate import (
     StampOriginalFormatProcessor,
     TranslateConfig,
 )
-from switchyard.lib.profiles._chain import ComponentChainProfile
+from switchyard.lib.profiles.chain import ComponentChainProfile
 from switchyard.lib.profiles.table import profile_config
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.roles import LLMBackend

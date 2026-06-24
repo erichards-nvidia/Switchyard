@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from switchyard.lib.backends.llm_target import LlmTarget
-from switchyard.lib.profiles._chain import ComponentChainProfile
+from switchyard.lib.profiles.chain import ComponentChainProfile
 from switchyard.lib.profiles.table import profile_config
 from switchyard.lib.roles import LLMBackend
 from switchyard_rust.components import OpenAiPassthroughBackend

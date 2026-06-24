@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import Self
 
 from switchyard.lib.config import LatencyServiceBackendConfig
-from switchyard.lib.profiles._chain import ComponentChainProfile
+from switchyard.lib.profiles.chain import ComponentChainProfile
 from switchyard.lib.profiles.table import profile_config
 
 

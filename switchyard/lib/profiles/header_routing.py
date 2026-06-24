@@ -13,7 +13,7 @@ profiles in ``switchyard-components-v2``; only the authoring language differs.
 from dataclasses import dataclass, field
 
 from switchyard.lib.backends.llm_target import LlmTarget
-from switchyard.lib.profiles._chain import ComponentChainProfile
+from switchyard.lib.profiles.chain import ComponentChainProfile
 from switchyard.lib.profiles.passthrough import PassthroughProfileConfig
 from switchyard.lib.profiles.table import profile_config
 from switchyard_rust.core import ChatRequest, ChatResponse
