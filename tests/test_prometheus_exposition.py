@@ -157,3 +157,20 @@ def test_label_value_escapes_backslash_quote_and_newline():
     text = render_prometheus(snapshot)
     # Escaped form per Prometheus exposition spec.
     assert 'model="weird\\"name\\\\with\\nnewline"' in text
+
+
+def test_build_info_gauge_present() -> None:
+    from importlib.metadata import version as pkg_version
+    ver = pkg_version("switchyard")
+    text = render_prometheus({"total_requests": 0, "total_errors": 0, "models": {}})
+    _, type_map, samples = _parse(text)
+    assert type_map.get("switchyard_build_info") == "gauge"
+    key = ("switchyard_build_info", frozenset({("version", ver)}))
+    assert samples[key] == "1"
+
+
+def test_build_info_gauge_carries_version_label() -> None:
+    from importlib.metadata import version as pkg_version
+    expected = pkg_version("switchyard")
+    text = render_prometheus({"total_requests": 0, "total_errors": 0, "models": {}})
+    assert f'version="{expected}"' in text

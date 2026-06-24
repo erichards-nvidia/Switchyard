@@ -29,7 +29,13 @@ request ids, no prompts) is ever emitted.
 
 from __future__ import annotations
 
+from importlib.metadata import version as _pkg_version
 from typing import Any
+
+try:
+    _SWITCHYARD_VERSION = _pkg_version("switchyard")
+except Exception:
+    _SWITCHYARD_VERSION = "unknown"
 
 
 def render_prometheus(snapshot: dict[str, Any]) -> str:
@@ -43,6 +49,13 @@ def render_prometheus(snapshot: dict[str, Any]) -> str:
         lines, trailing newline).
     """
     lines: list[str] = []
+
+    _emit_gauge(
+        lines,
+        "switchyard_build_info",
+        "Switchyard build information.",
+        [({"version": _SWITCHYARD_VERSION}, 1)],
+    )
 
     total_requests = snapshot.get("total_requests", 0)
     total_errors = snapshot.get("total_errors", 0)
