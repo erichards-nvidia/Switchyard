@@ -277,6 +277,7 @@ class TestIntakePayloadBuilder:
             IntakeSinkConfig(
                 intake_base_url="http://localhost:8080",
                 workspace="default",
+                capture_content=True,
             )
         )
         request = ChatRequest.openai_responses({
@@ -309,6 +310,32 @@ class TestIntakePayloadBuilder:
         assert "user_id" not in payload
         assert "switchyard" not in payload["response"]
         _assert_chat_completions_ingest_shape(payload)
+
+    def test_metadata_only_by_default_redacts_content(self):
+        builder = IntakePayloadBuilder(
+            IntakeSinkConfig(intake_base_url="http://localhost:8080", workspace="default")
+        )
+        request = ChatRequest.openai_chat({
+            "model": "openai/openai/gpt-5.2",
+            "messages": [{"role": "user", "content": "SENTINEL_PROMPT"}],
+            "tools": [{"type": "function", "function": {"name": "SENTINEL_TOOL"}}],
+        })
+        ctx = ProxyContext(metadata={})
+
+        payload = builder.build(
+            ctx=ctx,
+            request_snapshot=request,
+            response=ChatResponse.openai_completion(_completion(content="SENTINEL_RESPONSE")),
+            stream=False,
+        )
+
+        serialized = json.dumps(payload)
+        for sentinel in ("SENTINEL_PROMPT", "SENTINEL_TOOL", "SENTINEL_RESPONSE"):
+            assert sentinel not in serialized, f"leaked content: {sentinel}"
+        assert "messages" not in payload["request"]
+        assert payload["response"]["choices"][0]["message"].get("content") is None
+        assert payload["response"]["model"] == "openai/openai/gpt-5.2"
+        assert payload["response"]["usage"]["prompt_tokens"] == 10
 
     def test_synthetic_stream_id_is_stripped_before_ingest(self):
         builder = IntakePayloadBuilder(
@@ -630,6 +657,7 @@ class TestIntakeRequestProcessor:
                     intake_base_url=server.base_url,
                     workspace="default",
                     max_retries=0,
+                    capture_content=True,
                 )
             )
             switchyard = Switchyard(

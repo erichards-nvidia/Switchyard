@@ -42,6 +42,7 @@ fn assert_chat_completions_ingest_shape(payload: &Value) {
 fn payload_builder_normalizes_responses_request_and_strips_synthetic_response_id() -> Result<()> {
     let builder = IntakePayloadBuilder::new(IntakeSinkConfig {
         workspace: Some("default".to_string()),
+        capture_content: true,
         ..IntakeSinkConfig::default()
     });
     let request = ChatRequest::openai_responses(json!({
@@ -406,5 +407,67 @@ fn payload_builds_flat_nvdataflow_document_when_project_set() -> Result<()> {
     assert_eq!(payload["l_switchyard_latency_ms"], 1840);
     assert!(payload["f_switchyard_cost_usd"].is_number());
     assert!(payload["text_switchyard_record_json"].is_string());
+    Ok(())
+}
+
+// Default is metadata-only: no prompt/response text in the document, metrics kept.
+#[test]
+fn nvdataflow_document_is_metadata_only_by_default() -> Result<()> {
+    let builder = IntakePayloadBuilder::new(IntakeSinkConfig {
+        nvdataflow_project: Some("sandbox-switchyard".to_string()),
+        ..IntakeSinkConfig::default()
+    });
+    let request = ChatRequest::openai_chat(json!({
+        "model": "openai/openai/gpt-5.2",
+        "messages": [
+            {"role": "system", "content": "SENTINEL_SYSTEM_PROMPT"},
+            {"role": "user", "content": "SENTINEL_USER_PROMPT"}
+        ],
+        "tools": [{"type": "function", "function": {"name": "SENTINEL_TOOL"}}],
+        "functions": [{"name": "SENTINEL_LEGACY_FUNCTION"}],
+        "function_call": {"name": "SENTINEL_FUNCTION_CALL"}
+    }));
+    let mut ctx = ProxyContext::new();
+    record_backend_selection(&mut ctx, ModelId::from_static("openai/openai/gpt-5.2"));
+    ctx.insert(IntakeRequestState {
+        started_at_ms: 1_700_000_000_000,
+        inbound_format: ChatRequestType::OpenAiChat,
+        session_id: Some("sess-1".to_string()),
+        skip: false,
+        request_snapshot: Some(request.clone()),
+    });
+    let payload_ctx = switchyard_components::intake::IntakePayloadContext::from_proxy_context(
+        &ctx,
+        Some(1_700_000_001_840),
+    );
+
+    let doc = builder.build(
+        &payload_ctx,
+        &request,
+        &completion_with_usage(
+            "chatcmpl-test",
+            "openai/openai/gpt-5.2",
+            "SENTINEL_RESPONSE_TEXT",
+            Some(json!({"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15})),
+        ),
+        false,
+    )?;
+
+    let serialized = serde_json::to_string(&doc).unwrap();
+    for sentinel in [
+        "SENTINEL_SYSTEM_PROMPT",
+        "SENTINEL_USER_PROMPT",
+        "SENTINEL_TOOL",
+        "SENTINEL_LEGACY_FUNCTION",
+        "SENTINEL_FUNCTION_CALL",
+        "SENTINEL_RESPONSE_TEXT",
+    ] {
+        assert!(!serialized.contains(sentinel), "leaked content: {sentinel}");
+    }
+
+    assert_eq!(doc["s_switchyard_served_model"], "openai/openai/gpt-5.2");
+    assert_eq!(doc["l_switchyard_input_tokens"], 10);
+    assert_eq!(doc["l_switchyard_output_tokens"], 5);
+    assert!(doc["f_switchyard_cost_usd"].is_number());
     Ok(())
 }

@@ -47,6 +47,7 @@ async fn response_processor_enqueues_non_streaming_payload() -> Result<()> {
     let processor = IntakeResponseProcessor::new(
         IntakeSinkConfig {
             workspace: Some("default".to_string()),
+            capture_content: true,
             ..IntakeSinkConfig::default()
         },
         sink.clone(),
@@ -107,6 +108,7 @@ async fn response_processor_wraps_openai_stream_and_enqueues_after_stream_end() 
     let processor = IntakeResponseProcessor::new(
         IntakeSinkConfig {
             workspace: Some("default".to_string()),
+            capture_content: true,
             ..IntakeSinkConfig::default()
         },
         sink.clone(),
@@ -152,6 +154,7 @@ async fn response_processor_wraps_openai_stream_without_usage() -> Result<()> {
     let processor = IntakeResponseProcessor::new(
         IntakeSinkConfig {
             workspace: Some("default".to_string()),
+            capture_content: true,
             ..IntakeSinkConfig::default()
         },
         sink.clone(),
@@ -193,7 +196,13 @@ async fn response_processor_wraps_openai_stream_without_usage() -> Result<()> {
 #[tokio::test]
 async fn response_processor_wraps_openai_stream_tool_calls_and_reasoning() -> Result<()> {
     let sink = Arc::new(RecordingSink::default());
-    let processor = IntakeResponseProcessor::new(IntakeSinkConfig::default(), sink.clone());
+    let processor = IntakeResponseProcessor::new(
+        IntakeSinkConfig {
+            capture_content: true,
+            ..IntakeSinkConfig::default()
+        },
+        sink.clone(),
+    );
     let mut ctx = opted_in_context();
     let events = vec![
         StreamEvent::Json(json!({
@@ -256,7 +265,13 @@ async fn response_processor_wraps_openai_stream_tool_calls_and_reasoning() -> Re
 #[tokio::test]
 async fn response_processor_wraps_anthropic_stream_usage() -> Result<()> {
     let sink = Arc::new(RecordingSink::default());
-    let processor = IntakeResponseProcessor::new(IntakeSinkConfig::default(), sink.clone());
+    let processor = IntakeResponseProcessor::new(
+        IntakeSinkConfig {
+            capture_content: true,
+            ..IntakeSinkConfig::default()
+        },
+        sink.clone(),
+    );
     let mut ctx = opted_in_context();
     record_backend_selection(&mut ctx, ModelId::from_static("claude-opus-4-6"));
     let events = vec![
@@ -302,7 +317,13 @@ async fn response_processor_wraps_anthropic_stream_usage() -> Result<()> {
 #[tokio::test]
 async fn response_processor_wraps_anthropic_stream_tool_use() -> Result<()> {
     let sink = Arc::new(RecordingSink::default());
-    let processor = IntakeResponseProcessor::new(IntakeSinkConfig::default(), sink.clone());
+    let processor = IntakeResponseProcessor::new(
+        IntakeSinkConfig {
+            capture_content: true,
+            ..IntakeSinkConfig::default()
+        },
+        sink.clone(),
+    );
     let mut ctx = opted_in_context();
     record_backend_selection(&mut ctx, ModelId::from_static("claude-opus-4-6"));
     let events = vec![
@@ -351,7 +372,13 @@ async fn response_processor_wraps_anthropic_stream_tool_use() -> Result<()> {
 #[tokio::test]
 async fn response_processor_wraps_responses_stream_completed_response() -> Result<()> {
     let sink = Arc::new(RecordingSink::default());
-    let processor = IntakeResponseProcessor::new(IntakeSinkConfig::default(), sink.clone());
+    let processor = IntakeResponseProcessor::new(
+        IntakeSinkConfig {
+            capture_content: true,
+            ..IntakeSinkConfig::default()
+        },
+        sink.clone(),
+    );
     let mut ctx = opted_in_context();
     record_backend_selection(&mut ctx, ModelId::from_static("gpt-4o"));
     let response_body = json!({
@@ -416,7 +443,13 @@ async fn response_processor_wraps_responses_stream_completed_response() -> Resul
 async fn response_processor_wraps_responses_stream_function_call_without_completed_event(
 ) -> Result<()> {
     let sink = Arc::new(RecordingSink::default());
-    let processor = IntakeResponseProcessor::new(IntakeSinkConfig::default(), sink.clone());
+    let processor = IntakeResponseProcessor::new(
+        IntakeSinkConfig {
+            capture_content: true,
+            ..IntakeSinkConfig::default()
+        },
+        sink.clone(),
+    );
     let mut ctx = opted_in_context();
     record_backend_selection(&mut ctx, ModelId::from_static("gpt-4o"));
     let events = vec![

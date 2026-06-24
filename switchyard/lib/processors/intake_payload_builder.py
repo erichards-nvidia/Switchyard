@@ -78,15 +78,21 @@ class IntakePayloadBuilder:
         openai_response = self._build_openai_response_dict(response)
         session_id_raw = ctx.metadata.get(INTAKE_SESSION_ID_KEY)
         session_id = session_id_raw if isinstance(session_id_raw, str) and session_id_raw else None
+        request_entry = self._build_request_entry(
+            ctx=ctx,
+            openai_request=dict(openai_request.body),
+            stream=stream,
+        )
+        response_entry = _sanitize_response_entry(openai_response)
+        # Metadata-only unless content capture is explicitly enabled.
+        if not self._config.capture_content:
+            _redact_content(request_entry, response_entry)
         payload: JsonObject = {
-            "request": self._build_request_entry(
-                ctx=ctx,
-                openai_request=dict(openai_request.body),
-                stream=stream,
-            ),
-            "response": _sanitize_response_entry(openai_response),
+            "request": request_entry,
+            "response": response_entry,
             "provider": "switchyard",
         }
+        # Cost reads usage from the unredacted response, so metrics are unaffected.
         payload.update(_cost_fields(openai_response))
         evaluation_context = self._evaluation_context(ctx)
         if evaluation_context:
@@ -169,6 +175,32 @@ def _request_metadata(ctx: ProxyContext) -> RequestMetadata:
     """Read :class:`RequestMetadata` off ``ctx.metadata`` or return a blank one."""
     value = ctx.metadata.get(CTX_REQUEST_METADATA)
     return value if isinstance(value, RequestMetadata) else RequestMetadata()
+
+
+def _redact_content(request_entry: JsonObject, response_entry: JsonObject) -> None:
+    """Strip prompt/response text so the payload is metadata-only; model/usage stay."""
+    for key in (
+        "messages",
+        "system",
+        "prompt",
+        "input",
+        "tools",
+        "tool_choice",
+        "functions",
+        "function_call",
+    ):
+        request_entry.pop(key, None)
+    choices = response_entry.get("choices")
+    if isinstance(choices, list):
+        for choice in choices:
+            if not isinstance(choice, dict):
+                continue
+            choice.pop("logprobs", None)
+            for shape in ("message", "delta"):
+                part = choice.get(shape)
+                if isinstance(part, dict):
+                    for key in [k for k in part if k != "role"]:
+                        part.pop(key, None)
 
 
 def _sanitize_response_entry(openai_response: JsonObject) -> JsonObject:

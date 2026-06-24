@@ -102,6 +102,7 @@ class IntakeSinkConfig:
     request_timeout_s: float
     max_retries: int
     on_queue_full: IntakeQueueFullPolicy
+    capture_content: bool
 
     def __init__(
         self,
@@ -114,6 +115,7 @@ class IntakeSinkConfig:
         request_timeout_s: float | None = None,
         max_retries: int | None = None,
         on_queue_full: IntakeQueueFullPolicy | str | None = None,
+        capture_content: bool | None = None,
     ) -> None: ...
     def to_dict(self) -> dict[str, Any]: ...
 

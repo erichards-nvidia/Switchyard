@@ -156,6 +156,11 @@ impl IntakePayloadBuilder {
         let mut response_entry = object_from_value(openai_response, "OpenAI intake response")?;
         strip_synthetic_response_id(&mut response_entry);
 
+        // Metadata-only unless content capture is explicitly enabled.
+        if !self.config.capture_content {
+            redact_prompt_content(&mut request_entry, &mut response_entry);
+        }
+
         let session_id = ctx
             .session_id
             .clone()
@@ -721,6 +726,39 @@ fn strip_synthetic_response_id(response_entry: &mut Map<String, Value>) {
     };
     if SYNTHETIC_STREAM_RESPONSE_IDS.contains(&response_id) {
         response_entry.remove("id");
+    }
+}
+
+/// Strips prompt/response text so intake captures metadata only; model/usage stay.
+fn redact_prompt_content(
+    request_entry: &mut Map<String, Value>,
+    response_entry: &mut Map<String, Value>,
+) {
+    for key in [
+        "messages",
+        "system",
+        "prompt",
+        "input",
+        "tools",
+        "tool_choice",
+        "functions",
+        "function_call",
+    ] {
+        request_entry.remove(key);
+    }
+    if let Some(Value::Array(choices)) = response_entry.get_mut("choices") {
+        for choice in choices.iter_mut() {
+            let Some(choice) = choice.as_object_mut() else {
+                continue;
+            };
+            choice.remove("logprobs");
+            for shape in ["message", "delta"] {
+                if let Some(part) = choice.get_mut(shape).and_then(Value::as_object_mut) {
+                    // Allowlist: keep only role; drop content and any other field.
+                    part.retain(|key, _| key == "role");
+                }
+            }
+        }
     }
 }
 

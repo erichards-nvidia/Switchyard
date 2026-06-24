@@ -534,7 +534,8 @@ impl PyIntakeSinkConfig {
         max_queue_size=None,
         request_timeout_s=None,
         max_retries=None,
-        on_queue_full=None
+        on_queue_full=None,
+        capture_content=None
     ))]
     fn py_new(
         intake_base_url: Option<String>,
@@ -546,6 +547,7 @@ impl PyIntakeSinkConfig {
         request_timeout_s: Option<f64>,
         max_retries: Option<u32>,
         on_queue_full: Option<&Bound<'_, PyAny>>,
+        capture_content: Option<bool>,
     ) -> PyResult<Self> {
         let mut config = IntakeSinkConfig::default();
         if intake_base_url.is_some() {
@@ -575,6 +577,7 @@ impl PyIntakeSinkConfig {
         if on_queue_full.is_some() {
             config.on_queue_full = intake_queue_policy_from_python(on_queue_full)?;
         }
+        config.capture_content = capture_content.unwrap_or_else(intake_capture_content_from_env);
         Ok(Self { inner: config })
     }
 
@@ -623,13 +626,18 @@ impl PyIntakeSinkConfig {
         intake_queue_policy_object(py, self.inner.on_queue_full)
     }
 
+    #[getter]
+    fn capture_content(&self) -> bool {
+        self.inner.capture_content
+    }
+
     fn to_dict(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         to_python(py, &self.inner)
     }
 
     fn __repr__(&self) -> String {
         format!(
-            "IntakeSinkConfig(intake_base_url={:?}, workspace={:?}, user_id={:?}, api_key={}, nvdataflow_project={:?}, max_queue_size={}, request_timeout_s={}, max_retries={}, on_queue_full='{}')",
+            "IntakeSinkConfig(intake_base_url={:?}, workspace={:?}, user_id={:?}, api_key={}, nvdataflow_project={:?}, max_queue_size={}, request_timeout_s={}, max_retries={}, on_queue_full='{}', capture_content={})",
             self.inner.intake_base_url,
             self.inner.workspace,
             self.inner.user_id,
@@ -643,6 +651,7 @@ impl PyIntakeSinkConfig {
             self.inner.request_timeout_s,
             self.inner.max_retries,
             intake_queue_policy_name(self.inner.on_queue_full),
+            self.inner.capture_content,
         )
     }
 }
@@ -711,6 +720,19 @@ pub(crate) fn endpoint_config_from_python(
     }
     serde_json::from_value(value_from_python(value)?)
         .map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// Reads `SWITCHYARD_INTAKE_CAPTURE_CONTENT`; false (metadata-only) unless truthy.
+fn intake_capture_content_from_env() -> bool {
+    std::env::var("SWITCHYARD_INTAKE_CAPTURE_CONTENT")
+        .ok()
+        .map(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+        .unwrap_or(false)
 }
 
 fn intake_queue_policy_from_python(

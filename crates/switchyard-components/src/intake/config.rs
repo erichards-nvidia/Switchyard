@@ -40,6 +40,9 @@ pub struct IntakeSinkConfig {
     pub max_retries: u32,
     /// Queue pressure behavior.
     pub on_queue_full: IntakeQueueFullPolicy,
+    /// Capture prompt/response text. Off by default (metadata-only).
+    #[serde(default)]
+    pub capture_content: bool,
 }
 
 impl fmt::Debug for IntakeSinkConfig {
@@ -55,6 +58,7 @@ impl fmt::Debug for IntakeSinkConfig {
             .field("request_timeout_s", &self.request_timeout_s)
             .field("max_retries", &self.max_retries)
             .field("on_queue_full", &self.on_queue_full)
+            .field("capture_content", &self.capture_content)
             .finish()
     }
 }
@@ -71,6 +75,7 @@ impl Default for IntakeSinkConfig {
             request_timeout_s: 10.0,
             max_retries: 2,
             on_queue_full: IntakeQueueFullPolicy::Drop,
+            capture_content: false,
         }
     }
 }

@@ -334,6 +334,7 @@ uvicorn.run(build_switchyard_app(switchyard), port=4000)
 | `OPENAI_BASE_URL` | Base URL for OpenAI-compatible API |
 | `ANTHROPIC_API_KEY` | API key for Anthropic Claude |
 | `NVIDIA_API_KEY` | API key for NVIDIA NIM / Inference Hub |
+| `SWITCHYARD_INTAKE_CAPTURE_CONTENT` | Set truthy to include prompt/response text in intake; default off (metadata-only) |
 
 ## Code Style
 
