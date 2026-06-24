@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Literal
 from fastapi.responses import JSONResponse
 
 from switchyard.lib.endpoints import outcome_metrics
+from switchyard.lib.endpoints.error_envelope import error_response, upstream_error_response
 from switchyard.lib.proxy_context import (
     CTX_UPSTREAM_ATTEMPTS_RECORDED,
     CTX_UPSTREAM_HTTP_BODY,
@@ -88,16 +89,15 @@ def upstream_response_from_ctx(
     """Return a structured upstream-status response when one can be recovered.
 
     Python backends store status/body in ``ctx.metadata``. Rust backends attach
-    typed upstream status/body attributes to ``SwitchyardUpstreamError``. Returns
-    ``None`` when neither source carries an upstream status and the endpoint
-    should re-raise.
+    typed upstream status/body attributes to ``SwitchyardUpstreamError``.
+    ``inbound`` is accepted for endpoint compatibility; HTTP errors use one
+    Switchyard envelope across all LLM routes so clients see stable fields.
+    Returns ``None`` when neither source carries an upstream status and the
+    endpoint should re-raise.
     """
     status = ctx.metadata.get(CTX_UPSTREAM_HTTP_STATUS)
     if isinstance(status, int):
-        return JSONResponse(
-            status_code=status,
-            content=_content_for_body(status, ctx.metadata.get(CTX_UPSTREAM_HTTP_BODY), inbound),
-        )
+        return upstream_error_response(status, ctx.metadata.get(CTX_UPSTREAM_HTTP_BODY))
     return upstream_response_from_error(exc, inbound=inbound)
 
 
@@ -106,7 +106,7 @@ def upstream_response_from_error(
     *,
     inbound: Inbound = "openai",
 ) -> JSONResponse | None:
-    """Return a structured response for typed Rust upstream HTTP failures."""
+    """Return a normalized response for typed Rust upstream HTTP failures."""
     if not isinstance(exc, SwitchyardUpstreamError):
         return None
     status = getattr(exc, "status_code", None)
@@ -114,10 +114,7 @@ def upstream_response_from_error(
     if not isinstance(status, int) or not isinstance(raw_body, str):
         return None
     body = _parse_body(raw_body)
-    return JSONResponse(
-        status_code=status,
-        content=_content_for_body(status, body, inbound),
-    )
+    return upstream_error_response(status, body)
 
 
 def _parse_body(raw: str) -> object:
@@ -128,45 +125,6 @@ def _parse_body(raw: str) -> object:
         return text
 
 
-def _content_for_body(status: int, body: object, inbound: Inbound) -> object:
-    if inbound == "anthropic":
-        return _anthropic_error_content(status, body)
-    return _openai_error_content(status, body)
-
-
-def _openai_error_content(status: int, body: object) -> object:
-    if isinstance(body, (dict, list)):
-        return body
-    if isinstance(body, str):
-        return {"error": {"message": body, "type": "upstream_error"}}
-    return {
-        "error": {
-            "message": f"upstream returned HTTP {status}",
-            "type": "upstream_error",
-        },
-    }
-
-
-def _anthropic_error_content(status: int, body: object) -> dict[str, object]:
-    message = f"upstream returned HTTP {status}"
-    error_type = "upstream_error"
-    if isinstance(body, str):
-        message = body
-    elif isinstance(body, dict):
-        error = body.get("error")
-        if isinstance(error, dict):
-            raw_message = error.get("message")
-            raw_type = error.get("type")
-            if isinstance(raw_message, str):
-                message = raw_message
-            if isinstance(raw_type, str) and raw_type:
-                error_type = raw_type
-    return {
-        "type": "error",
-        "error": {"type": error_type, "message": message},
-    }
-
-
 def internal_chain_error_response(exc: BaseException, inbound: Inbound) -> JSONResponse:
     """Translate an unexpected chain failure into the client error envelope.
 
@@ -174,26 +132,16 @@ def internal_chain_error_response(exc: BaseException, inbound: Inbound) -> JSONR
     a known upstream HTTP error (no status stashed in ctx) and not a
     ``SwitchyardUpstreamError``. LLM clients expect a JSON error object rather
     than FastAPI's plain-text 500; callers must log the traceback before calling
-    this helper so the full context is preserved server-side.
+    this helper so the full context is preserved server-side. ``inbound`` is
+    retained in the signature because endpoint callers already pass it, but the
+    HTTP envelope is intentionally shared across inbound formats.
     """
     message = repr(exc)[:200]
-    if inbound == "anthropic":
-        return JSONResponse(
-            status_code=500,
-            content={
-                "type": "error",
-                "error": {"type": "internal_error", "message": message},
-            },
-        )
-    return JSONResponse(
-        status_code=500,
-        content={
-            "error": {
-                "message": message,
-                "type": "internal_error",
-                "code": "internal_chain_error",
-            }
-        },
+    return error_response(
+        500,
+        message,
+        error_type="internal_error",
+        code="internal_chain_error",
     )
 
 
@@ -214,22 +162,15 @@ def handle_chain_exception(
 
 
 def context_exhausted_response(exc: BaseException, inbound: Inbound) -> JSONResponse:
-    """Translate :class:`SwitchyardContextPoolExhaustedError` into a 400 in the
-    client's wire format.
+    """Translate :class:`SwitchyardContextPoolExhaustedError` into a 400.
 
     Raised by the chain executor when every routing target has been evicted
     after consecutive context-window overflows; FastAPI endpoints catch it
-    and call this helper to produce the correct envelope shape.
+    and call this helper to produce the shared Switchyard HTTP error envelope.
     """
     error: dict[str, object] = {
         "type": "invalid_request_error",
         "message": str(exc),
+        "code": "context_length_exceeded",
     }
-    if inbound == "anthropic":
-        body: dict[str, object] = {"type": "error", "error": error}
-    else:
-        # OpenAI Chat Completions and Responses share the same envelope but
-        # surface an explicit ``code`` so clients can branch on it.
-        error["code"] = "context_length_exceeded"
-        body = {"error": error}
-    return JSONResponse(status_code=400, content=body)
+    return JSONResponse(status_code=400, content={"error": error})

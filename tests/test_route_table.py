@@ -315,7 +315,13 @@ def test_http_dispatch_returns_404_for_unknown_model(
         response = client.post(path, json=body)
 
     assert response.status_code == 404
-    assert response.json()["error"]["code"] == "model_not_found"
+    assert response.json() == {
+        "error": {
+            "message": "No route registered for model unknown",
+            "type": "model_not_found",
+            "code": "model_not_found",
+        }
+    }
     registered.call.assert_not_awaited()
 
 
@@ -334,4 +340,10 @@ def test_http_dispatch_returns_404_without_default(path: str, body: dict[str, ob
         response = client.post(path, json=body)
 
     assert response.status_code == 404
-    assert response.json()["error"]["code"] == "model_not_found"
+    assert response.json() == {
+        "error": {
+            "message": "No route registered for model missing",
+            "type": "model_not_found",
+            "code": "model_not_found",
+        }
+    }

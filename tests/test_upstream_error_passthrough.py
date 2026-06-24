@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""End-to-end gate that upstream HTTP errors are passed through verbatim.
+"""End-to-end gate that upstream HTTP errors keep stable provider details.
 
 Before this fix, a 401 from the upstream LLM (typically a bad API key
 or expired credential) became a generic 500 at the client because the
@@ -11,8 +11,9 @@ plain Python ``RuntimeError`` and FastAPI defaulted it to 500.
 
 Python backends stash upstream status/body on ``ProxyContext.metadata``.
 Rust backends surface a typed upstream exception with ``status_code`` and
-``body`` attributes. The endpoints recover either signal and return a
-structured response instead of FastAPI's default plain-text 500.
+``body`` attributes. The endpoints recover either signal, preserve the
+HTTP status plus stable provider fields, and return the normalized
+Switchyard error envelope instead of FastAPI's default plain-text 500.
 """
 
 from __future__ import annotations
@@ -127,7 +128,7 @@ class TestUpstreamResponseFromCtx:
         assert response is not None
         assert response.status_code == 401
 
-    def test_passes_dict_body_through_verbatim(self) -> None:
+    def test_normalizes_dict_body_into_switchyard_envelope(self) -> None:
         ctx = ProxyContext()
         ctx.metadata[CTX_UPSTREAM_HTTP_STATUS] = 429
         ctx.metadata[CTX_UPSTREAM_HTTP_BODY] = {
@@ -138,6 +139,39 @@ class TestUpstreamResponseFromCtx:
 
         assert response is not None
         assert response.status_code == 429
+        body = json.loads(response.body)
+        assert body == {
+            "error": {
+                "message": "rate limited",
+                "type": "rate_limit",
+                "code": "rate_limit",
+            }
+        }
+
+    def test_preserves_provider_error_param_when_present(self) -> None:
+        ctx = ProxyContext()
+        ctx.metadata[CTX_UPSTREAM_HTTP_STATUS] = 400
+        ctx.metadata[CTX_UPSTREAM_HTTP_BODY] = {
+            "error": {
+                "message": "bad input",
+                "type": "invalid_request_error",
+                "code": "invalid_value",
+                "param": "messages.0.role",
+            },
+        }
+
+        response = upstream_response_from_ctx(ctx)
+
+        assert response is not None
+        assert response.status_code == 400
+        assert json.loads(response.body) == {
+            "error": {
+                "message": "bad input",
+                "type": "invalid_request_error",
+                "code": "invalid_value",
+                "param": "messages.0.role",
+            }
+        }
 
     def test_synthesizes_envelope_when_body_missing(self) -> None:
         ctx = ProxyContext()
@@ -147,6 +181,14 @@ class TestUpstreamResponseFromCtx:
 
         assert response is not None
         assert response.status_code == 503
+        body = json.loads(response.body)
+        assert body == {
+            "error": {
+                "message": "upstream returned HTTP 503",
+                "type": "upstream_error",
+                "code": "upstream_error",
+            }
+        }
 
     def test_ignores_non_int_status(self) -> None:
         """Defensive: a stray non-int value must not crash the error path."""
@@ -165,14 +207,14 @@ class TestUpstreamResponseFromCtx:
         assert body["error"]["type"] == "internal_error"
         assert body["error"]["code"] == "internal_chain_error"
 
-    def test_internal_chain_error_uses_anthropic_error_envelope(self) -> None:
+    def test_internal_chain_error_uses_same_envelope_for_anthropic_inbound(self) -> None:
         response = internal_chain_error_response(RuntimeError("connection refused"), "anthropic")
 
         assert response.status_code == 500
         assert response.headers["content-type"].startswith("application/json")
         body = json.loads(response.body)
-        assert body["type"] == "error"
         assert body["error"]["type"] == "internal_error"
+        assert body["error"]["code"] == "internal_chain_error"
         assert "connection refused" in body["error"]["message"]
 
     def test_internal_chain_error_truncates_long_repr(self) -> None:
@@ -302,6 +344,8 @@ def test_upstream_401_passes_through_as_401(
     )
     body = response.json()
     assert body["error"]["message"] == "bad key"
+    assert body["error"]["type"] == "invalid_api_key"
+    assert body["error"]["code"] == "invalid_api_key"
 
 
 def test_upstream_429_passes_through_as_429(
@@ -321,6 +365,13 @@ def test_upstream_429_passes_through_as_429(
         )
 
     assert response.status_code == 429
+    assert response.json() == {
+        "error": {
+            "message": "rate limit",
+            "type": "rate_limit_exceeded",
+            "code": "rate_limit_exceeded",
+        }
+    }
 
 
 def test_non_http_error_returns_wrapped_500(
@@ -400,6 +451,13 @@ def test_anthropic_endpoint_passes_through_upstream_401(
         )
 
     assert response.status_code == 401
+    assert response.json() == {
+        "error": {
+            "message": "bad key",
+            "type": "upstream_error",
+            "code": "upstream_error",
+        }
+    }
 
 
 def test_responses_endpoint_passes_through_upstream_401(
@@ -417,6 +475,13 @@ def test_responses_endpoint_passes_through_upstream_401(
         )
 
     assert response.status_code == 401
+    assert response.json() == {
+        "error": {
+            "message": "bad key",
+            "type": "upstream_error",
+            "code": "upstream_error",
+        }
+    }
 
 
 def test_rust_openai_route_upstream_401_returns_structured_openai_error() -> None:
@@ -451,12 +516,16 @@ def test_rust_openai_route_upstream_401_returns_structured_openai_error() -> Non
 
     assert response.status_code == 401
     assert response.json() == {
-        "error": {"message": "bad key", "type": "invalid_api_key"},
+        "error": {
+            "message": "bad key",
+            "type": "invalid_api_key",
+            "code": "invalid_api_key",
+        },
     }
 
 
-def test_rust_openai_route_upstream_401_returns_anthropic_error_shape() -> None:
-    """Anthropic inbound clients should receive Anthropic-shaped upstream errors."""
+def test_rust_openai_route_upstream_401_returns_same_error_shape_for_anthropic_inbound() -> None:
+    """Anthropic inbound clients should receive the same HTTP error envelope."""
     with _OpenAICompatStub() as upstream:
         upstream.respond_json(
             {"error": {"message": "bad key", "type": "invalid_api_key"}},
@@ -488,8 +557,51 @@ def test_rust_openai_route_upstream_401_returns_anthropic_error_shape() -> None:
 
     assert response.status_code == 401
     assert response.json() == {
-        "type": "error",
-        "error": {"type": "invalid_api_key", "message": "bad key"},
+        "error": {
+            "message": "bad key",
+            "type": "invalid_api_key",
+            "code": "invalid_api_key",
+        },
+    }
+
+
+def test_rust_openai_route_upstream_401_returns_same_error_shape_for_responses_inbound() -> None:
+    """Responses inbound clients should receive the same HTTP error envelope."""
+    with _OpenAICompatStub() as upstream:
+        upstream.respond_json(
+            {"error": {"message": "bad key", "type": "invalid_api_key"}},
+            status=401,
+        )
+        table = build_route_bundle_table({
+            "defaults": {
+                "api_key": "bad-key",
+                "base_url": upstream.base_url,
+                "format": "openai",
+            },
+            "routes": {
+                "bad-key": {
+                    "type": "model",
+                    "target": "nvidia/nvidia/nemotron-nano-9b-v2",
+                }
+            },
+        })
+
+        with TestClient(build_switchyard_app(table), raise_server_exceptions=False) as client:
+            response = client.post(
+                "/v1/responses",
+                json={
+                    "model": "bad-key",
+                    "input": "ping",
+                },
+            )
+
+    assert response.status_code == 401
+    assert response.json() == {
+        "error": {
+            "message": "bad key",
+            "type": "invalid_api_key",
+            "code": "invalid_api_key",
+        },
     }
 
 

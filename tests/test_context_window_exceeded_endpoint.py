@@ -60,7 +60,7 @@ async def test_anthropic_messages_window_exceeded_returns_400(window_client: htt
     resp = await window_client.post("/v1/messages", json=_ANTHROPIC_BODY)
     assert resp.status_code == 400
     body = resp.json()
-    assert body["type"] == "error"
+    assert body["error"]["code"] == "context_length_exceeded"
     assert body["error"]["type"] == "invalid_request_error"
 
 

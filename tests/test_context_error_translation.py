@@ -20,8 +20,11 @@ def _body(exc_message: str, inbound: str) -> dict:
 def test_anthropic_inbound_shape() -> None:
     body = _body("context pool exhausted", "anthropic")
     assert body == {
-        "type": "error",
-        "error": {"type": "invalid_request_error", "message": "context pool exhausted"},
+        "error": {
+            "message": "context pool exhausted",
+            "type": "invalid_request_error",
+            "code": "context_length_exceeded",
+        },
     }
 
 

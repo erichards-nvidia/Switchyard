@@ -8,6 +8,7 @@ from typing import Any, cast
 
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
+from switchyard.lib.endpoints.error_envelope import error_response
 from switchyard.lib.endpoints.upstream_error import record_upstream_attempt_success
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.roles import TranslatedResponse
@@ -19,15 +20,11 @@ _MISSING_MODEL_LABEL = "<missing>"
 
 def model_not_found_response(model: str) -> JSONResponse:
     """Build the OpenAI-compatible error payload for unknown model IDs."""
-    return JSONResponse(
-        status_code=404,
-        content={
-            "error": {
-                "message": f"No route registered for model {model}",
-                "type": "model_not_found",
-                "code": "model_not_found",
-            }
-        },
+    return error_response(
+        404,
+        f"No route registered for model {model}",
+        error_type="model_not_found",
+        code="model_not_found",
     )
 
 
@@ -38,15 +35,11 @@ def _model_label(model: object | None) -> str:
 
 def invalid_request_response(message: str, *, code: str = "invalid_request_error") -> JSONResponse:
     """Build the OpenAI-compatible error payload for invalid requests."""
-    return JSONResponse(
-        status_code=400,
-        content={
-            "error": {
-                "message": message,
-                "type": "invalid_request_error",
-                "code": code,
-            }
-        },
+    return error_response(
+        400,
+        message,
+        error_type="invalid_request_error",
+        code=code,
     )
 
 
