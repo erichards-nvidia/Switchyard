@@ -30,6 +30,10 @@ targets:
     endpoint: nvidia
     model: nvidia/nvidia/nemotron-nano-9b-v2
     format: openai
+  classifier:
+    endpoint: nvidia
+    model: nvidia/nvidia/nemotron-nano-9b-v2
+    format: openai
 
 profiles:
   direct:
@@ -46,6 +50,22 @@ profiles:
     type: latency-service
     latency_service_url: http://latency.local
     targets: [strong, weak]
+  llm:
+    type: llm-routing
+    strong: strong
+    weak: weak
+    classifier: classifier
+    profile_name: coding_agent
+  cascade:
+    type: cascade
+    strong: strong
+    weak: weak
+    fallback_target_on_evict: strong
+    picker: cascade_strong_default
+    classifier:
+      model: nvidia/nvidia/nemotron-nano-9b-v2
+      api_key: ${NVIDIA_API_KEY}
+      base_url: https://inference-api.nvidia.com/v1
   bench:
     type: noop
 "#;
@@ -75,7 +95,7 @@ fn yaml_config_resolves_endpoints_targets_and_profile_owned_configs() -> Result<
     let config = parse_yaml(YAML_CONFIG)?;
     let plan = config.resolve()?;
 
-    assert_eq!(plan.target_count(), 3);
+    assert_eq!(plan.target_count(), 4);
     let direct_weak = plan
         .target(&LlmTargetId::new("direct-weak")?)
         .ok_or_else(|| SwitchyardError::Other("direct-weak target missing".to_string()))?;
@@ -97,9 +117,17 @@ fn yaml_config_resolves_endpoints_targets_and_profile_owned_configs() -> Result<
         plan.profile_type(&ProfileId::new("health-aware")?),
         Some("latency-service")
     );
+    assert_eq!(
+        plan.profile_type(&ProfileId::new("llm")?),
+        Some("llm-routing")
+    );
+    assert_eq!(
+        plan.profile_type(&ProfileId::new("cascade")?),
+        Some("cascade")
+    );
 
     let profiles = plan.build_profiles()?;
-    assert_eq!(profiles.len(), 4);
+    assert_eq!(profiles.len(), 6);
 
     let targets = plan
         .targets()
@@ -108,6 +136,7 @@ fn yaml_config_resolves_endpoints_targets_and_profile_owned_configs() -> Result<
     assert_eq!(
         targets,
         vec![
+            LlmTargetId::new("classifier")?,
             LlmTargetId::new("direct-weak")?,
             LlmTargetId::new("strong")?,
             LlmTargetId::new("weak")?,
@@ -452,11 +481,106 @@ fn profile_config_plan_builds_runtime_profiles() -> Result<()> {
     let profiles = plan.build_profiles()?;
 
     drop(direct);
-    assert_eq!(profiles.len(), 4);
+    assert_eq!(profiles.len(), 6);
     assert!(profiles.contains_key(&ProfileId::new("direct")?));
     assert!(profiles.contains_key(&ProfileId::new("smart-cascade")?));
     assert!(profiles.contains_key(&ProfileId::new("health-aware")?));
+    assert!(profiles.contains_key(&ProfileId::new("llm")?));
+    assert!(profiles.contains_key(&ProfileId::new("cascade")?));
     assert!(profiles.contains_key(&ProfileId::new("bench")?));
+    Ok(())
+}
+
+// Components-v2 cascade config should reject route-era/top-level classifier
+// knobs instead of carrying compatibility behavior forward.
+#[test]
+fn cascade_rejects_top_level_classifier_knobs() -> Result<()> {
+    let input = r#"
+targets:
+  strong:
+    model: strong/model
+    format: openai
+  weak:
+    model: weak/model
+    format: openai
+profiles:
+  stale:
+    type: cascade
+    strong: strong
+    weak: weak
+    fallback_target_on_evict: strong
+    classifier_max_tokens: 64
+"#;
+
+    let error = parse_yaml(input)?
+        .resolve()
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_else(|| "expected resolve failure".to_string());
+    assert!(error.contains("unknown field"));
+    assert!(error.contains("classifier_max_tokens"));
+    Ok(())
+}
+
+// Invalid cascade picker names fail during profile config resolution.
+#[test]
+fn cascade_resolve_rejects_unknown_picker() -> Result<()> {
+    let input = r#"
+targets:
+  strong:
+    model: strong/model
+    format: openai
+  weak:
+    model: weak/model
+    format: openai
+profiles:
+  bad:
+    type: cascade
+    strong: strong
+    weak: weak
+    fallback_target_on_evict: strong
+    picker: not-a-picker
+"#;
+
+    let error = parse_yaml(input)?
+        .resolve()
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_else(|| "expected resolve failure".to_string());
+    assert!(error.contains("unknown variant"));
+    assert!(error.contains("not-a-picker"));
+    Ok(())
+}
+
+// Strict OpenAI classifier calls require OpenAI-format classifier targets.
+#[test]
+fn llm_routing_build_rejects_non_openai_classifier_target() -> Result<()> {
+    let input = r#"
+targets:
+  strong:
+    model: strong/model
+    format: openai
+  weak:
+    model: weak/model
+    format: openai
+  classifier:
+    model: classifier/model
+    format: anthropic
+profiles:
+  bad:
+    type: llm-routing
+    strong: strong
+    weak: weak
+    classifier: classifier
+"#;
+
+    let error = parse_yaml(input)?
+        .resolve()?
+        .build_profile(&ProfileId::new("bad")?)
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_else(|| "expected build failure".to_string());
+    assert!(error.contains("classifier target must use format: openai"));
     Ok(())
 }
 

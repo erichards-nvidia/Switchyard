@@ -4,7 +4,7 @@
 //! Experimental components-v2 crate for the flatter profile-owned design.
 //!
 //! This crate is intentionally separate from `switchyard-components` so the
-//! rewrite shape can evolve without contaminating the production config graph.
+//! rewrite shape can evolve without contaminating the existing production config surface.
 
 extern crate self as switchyard_components_v2;
 
@@ -23,9 +23,10 @@ pub use profiles::{
     CascadeClassifierConfig, CascadeDecision, CascadeDecisionSource, CascadePickerMode,
     CascadeProcessedRequest, CascadeProfile, CascadeProfileConfig, CascadeTier, EndpointHealth,
     EndpointHealthStatus, LatencyServiceProcessedRequest, LatencyServiceProfile,
-    LatencyServiceProfileConfig, NoopProfile, NoopProfileConfig, PassthroughProfile,
-    PassthroughProfileConfig, RandomRoutingProcessedRequest, RandomRoutingProfile,
-    RandomRoutingProfileConfig, SelectedTarget,
+    LatencyServiceProfileConfig, LlmRoutingDecision, LlmRoutingProcessedRequest, LlmRoutingProfile,
+    LlmRoutingProfileConfig, LlmRoutingTierMapping, NoopProfile, NoopProfileConfig,
+    PassthroughProfile, PassthroughProfileConfig, RandomRoutingProcessedRequest,
+    RandomRoutingProfile, RandomRoutingProfileConfig, SelectedTarget,
 };
 pub use stats::profile_stats_accumulator;
 pub use switchyard_components_v2_macros::profile_config;

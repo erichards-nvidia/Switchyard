@@ -5,6 +5,7 @@
 
 mod cascade;
 mod latency_service;
+mod llm_routing;
 mod macros;
 mod noop;
 mod passthrough;
@@ -18,6 +19,10 @@ pub use cascade::{
 pub use latency_service::{
     EndpointHealth, EndpointHealthStatus, LatencyServiceProcessedRequest, LatencyServiceProfile,
     LatencyServiceProfileConfig, SelectedTarget,
+};
+pub use llm_routing::{
+    LlmRoutingDecision, LlmRoutingProcessedRequest, LlmRoutingProfile, LlmRoutingProfileConfig,
+    LlmRoutingTierMapping,
 };
 pub use noop::{NoopProfile, NoopProfileConfig};
 pub use passthrough::{PassthroughProfile, PassthroughProfileConfig};

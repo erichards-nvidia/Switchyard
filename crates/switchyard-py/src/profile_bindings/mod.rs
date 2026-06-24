@@ -226,6 +226,9 @@ impl PyProfile {
             .map(|metadata| metadata.clone_core())
             .unwrap_or_default();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            // The erased profile is the metadata-free generic entry point used
+            // by config plans and servers. Python-authored profiles can still
+            // carry metadata through the shared `ProfileInput` binding.
             let response = profile
                 .run(ProfileInput { request, metadata })
                 .await

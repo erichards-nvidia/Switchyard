@@ -31,11 +31,7 @@ const CLEAN_TESTS_MIN_TURN_DEPTH: u32 = 10;
 const CLEAN_TESTS_MAX_WRITES: u32 = 1;
 const PURE_BASH_NORM: f64 = 8.0;
 
-const CLASSIFIER_SYSTEM_PROMPT: &str = r#"You are a routing classifier inside an agentic coding cascade. Given a compact summary of the agent's recent tool activity, decide whether the next model call should go to the STRONG tier (capable, expensive) or the WEAK tier (cheap, less capable).
-
-Respond with strict JSON: {"tier": "strong"} or {"tier": "weak"}.
-
-Pick WEAK when the agent shows concrete, low-friction progress (writes landing, tests passing, edits without errors). Pick STRONG when the agent is stalled, hitting errors, or facing a task likely to require careful reasoning."#;
+const CLASSIFIER_SYSTEM_PROMPT: &str = include_str!("cascade/prompts/classifier.md");
 
 const DEFAULT_WEIGHTS: &[(&str, f64)] = &[
     ("severity", 0.80),
@@ -86,6 +82,12 @@ pub struct CascadeClassifierConfig {
     /// Number of trailing request messages rendered into the classifier prompt.
     #[serde(default = "default_classifier_recent_turn_window")]
     pub recent_turn_window: usize,
+    /// Maximum tokens allowed for the classifier response.
+    #[serde(default = "default_classifier_max_tokens")]
+    pub max_tokens: u32,
+    /// Optional system prompt override for the classifier request.
+    #[serde(default)]
+    pub system_prompt: Option<String>,
 }
 
 /// Config for a strong/weak signal cascade profile.
@@ -187,6 +189,18 @@ impl CascadeClassifierConfig {
                 "classifier.timeout_secs must be finite and > 0.0, got {:?}",
                 self.timeout_secs
             )));
+        }
+        if self.max_tokens == 0 {
+            return Err(SwitchyardError::InvalidConfig(
+                "classifier.max_tokens must be greater than 0".to_string(),
+            ));
+        }
+        if let Some(system_prompt) = &self.system_prompt {
+            if system_prompt.trim().is_empty() {
+                return Err(SwitchyardError::InvalidConfig(
+                    "classifier.system_prompt must not be empty".to_string(),
+                ));
+            }
         }
         Ok(())
     }
@@ -292,6 +306,11 @@ impl CascadeProfile {
         })
     }
 
+    // Routing decision flow:
+    // 1. Hard overrides choose strong for critical failures or weak for clean tests.
+    // 2. Dimensions scoring chooses by score sign when confidence clears the threshold.
+    // 3. Low-confidence requests use the optional LLM classifier when configured.
+    // 4. Missing or failed classifier output falls open to the picker default tier.
     async fn pick(
         &self,
         request: &ChatRequest,
@@ -731,6 +750,7 @@ impl CascadeTierClassifier {
             Ok(body) => body,
             Err(error) => {
                 tracing::warn!(error = %error, "cascade classifier returned invalid JSON; falling open");
+                record_classifier_error(stats, self.config.model.as_str());
                 return None;
             }
         };
@@ -740,19 +760,28 @@ impl CascadeTierClassifier {
             usage_from_body(&body),
             started_at.elapsed().as_secs_f64() * 1000.0,
         );
-        parse_classifier_tier(&body)
+        let tier = parse_classifier_tier(&body);
+        if tier.is_none() {
+            record_classifier_error(stats, self.config.model.as_str());
+        }
+        tier
     }
 
     fn request_body(&self, request: &ChatRequest, signal: &ToolResultSignal) -> Value {
+        let system_prompt = self
+            .config
+            .system_prompt
+            .as_deref()
+            .unwrap_or(CLASSIFIER_SYSTEM_PROMPT);
         let mut body = json!({
             "model": self.config.model,
             "messages": [
-                {"role": "system", "content": CLASSIFIER_SYSTEM_PROMPT},
+                {"role": "system", "content": system_prompt},
                 {"role": "user", "content": summarise_signal(request, signal, self.config.recent_turn_window)},
             ],
             "temperature": 0,
             "response_format": {"type": "json_object"},
-            "max_tokens": CLASSIFIER_MAX_TOKENS,
+            "max_tokens": self.config.max_tokens,
         });
         if self.disable_reasoning {
             body["chat_template_kwargs"] = json!({"enable_thinking": false});
@@ -942,6 +971,10 @@ fn default_classifier_timeout_secs() -> f64 {
 
 fn default_classifier_recent_turn_window() -> usize {
     DEFAULT_CLASSIFIER_RECENT_TURN_WINDOW
+}
+
+fn default_classifier_max_tokens() -> u32 {
+    CLASSIFIER_MAX_TOKENS
 }
 
 fn default_enable_stats() -> bool {
@@ -1239,6 +1272,8 @@ mod tests {
             base_url: None,
             timeout_secs: 1.0,
             recent_turn_window: 2,
+            max_tokens: CLASSIFIER_MAX_TOKENS,
+            system_prompt: None,
         })?;
 
         let body = classifier.request_body(

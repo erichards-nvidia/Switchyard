@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from pytest_mock import MockerFixture
 
 from switchyard.cli.route_bundle import build_route_bundle_table
 from switchyard.server.switchyard_app import build_switchyard_app
@@ -101,11 +102,11 @@ def openai_stub() -> Iterator[_OpenAICompatStub]:
 
 
 @pytest.fixture(autouse=True)
-def _disable_catalog_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
+def _disable_catalog_discovery(mocker: MockerFixture) -> None:
     """Keep legacy route-bundle tests offline and focused on configured routes."""
-    monkeypatch.setattr(
+    mocker.patch(
         "switchyard.cli.route_bundle.fetch_model_ids",
-        lambda _base_url, _api_key: [],
+        return_value=[],
     )
 
 
@@ -121,6 +122,41 @@ def _completion_payload(model: str, path: str, content: str) -> dict[str, object
                 "index": 0,
                 "message": {"role": "assistant", "content": content},
                 "finish_reason": "stop",
+            }
+        ],
+        "usage": {"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3},
+    }
+
+
+def _tool_call_payload(
+    model: str,
+    path: str,
+    tool_name: str,
+    arguments: dict[str, object],
+) -> dict[str, object]:
+    return {
+        "id": "chatcmpl-profile-migration",
+        "object": "chat.completion",
+        "created": 1700000000,
+        "model": model,
+        "mock_path": path,
+        "choices": [
+            {
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "tool_calls": [
+                        {
+                            "id": "call_route",
+                            "type": "function",
+                            "function": {
+                                "name": tool_name,
+                                "arguments": json.dumps(arguments),
+                            },
+                        }
+                    ],
+                },
+                "finish_reason": "tool_calls",
             }
         ],
         "usage": {"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3},
@@ -195,22 +231,85 @@ profiles:
 """
 
 
+def _llm_routing_profile_config(base_url: str) -> str:
+    return f"""
+targets:
+  strong:
+    model: provider/strong
+    format: openai
+    base_url: "{base_url}/v2-llm-routing/v1"
+    api_key: test-key
+  weak:
+    model: provider/weak
+    format: openai
+    base_url: "{base_url}/v2-llm-routing/v1"
+    api_key: test-key
+  classifier:
+    model: provider/classifier
+    format: openai
+    base_url: "{base_url}/v2-llm-routing-classifier/v1"
+    api_key: test-key
+profiles:
+  llm-profile:
+    type: llm-routing
+    strong: strong
+    weak: weak
+    classifier: classifier
+    profile_name: coding_agent
+"""
+
+
+def _cascade_profile_config(base_url: str) -> str:
+    return f"""
+targets:
+  strong:
+    model: provider/strong
+    format: openai
+    base_url: "{base_url}/v2-cascade/v1"
+    api_key: test-key
+  weak:
+    model: provider/weak
+    format: openai
+    base_url: "{base_url}/v2-cascade/v1"
+    api_key: test-key
+  classifier:
+    model: provider/classifier
+    format: openai
+    base_url: "{base_url}/v2-cascade-classifier/v1"
+    api_key: test-key
+profiles:
+  cascade-profile:
+    type: cascade
+    strong: strong
+    weak: weak
+    fallback_target_on_evict: strong
+    picker: cascade_strong_default
+    confidence_threshold: 0.7
+    classifier:
+      model: provider/classifier
+      api_key: test-key
+      base_url: "{base_url}/v2-cascade-classifier/v1"
+"""
+
+
 async def test_passthrough_profile_matches_legacy_single_target_serving(
     openai_stub: _OpenAICompatStub,
 ) -> None:
-    legacy = _legacy_app({
-        "routes": {
-            "provider/direct": {
-                "type": "model",
-                "target": {
-                    "model": "provider/direct",
-                    "format": "openai",
-                    "base_url": f"{openai_stub.base_url}/legacy-direct/v1",
-                    "api_key": "test-key",
-                },
+    legacy = _legacy_app(
+        {
+            "routes": {
+                "provider/direct": {
+                    "type": "model",
+                    "target": {
+                        "model": "provider/direct",
+                        "format": "openai",
+                        "base_url": f"{openai_stub.base_url}/legacy-direct/v1",
+                        "api_key": "test-key",
+                    },
+                }
             }
         }
-    })
+    )
     profile = _profile_runner(
         _passthrough_profile_config(openai_stub.base_url),
         "direct-profile",
@@ -246,28 +345,30 @@ async def test_random_routing_profile_matches_legacy_strong_and_weak_selection(
     strong_probability: float,
     expected_model: str,
 ) -> None:
-    legacy = _legacy_app({
-        "routes": {
-            "legacy-random": {
-                "type": "random-routing",
-                "strong": {
-                    "model": "provider/strong",
-                    "format": "openai",
-                    "base_url": f"{openai_stub.base_url}/legacy-random/v1",
-                    "api_key": "test-key",
-                },
-                "weak": {
-                    "model": "provider/weak",
-                    "format": "openai",
-                    "base_url": f"{openai_stub.base_url}/legacy-random/v1",
-                    "api_key": "test-key",
-                },
-                "fallback_target_on_evict": "strong",
-                "strong_probability": strong_probability,
-                "rng_seed": 7,
+    legacy = _legacy_app(
+        {
+            "routes": {
+                "legacy-random": {
+                    "type": "random-routing",
+                    "strong": {
+                        "model": "provider/strong",
+                        "format": "openai",
+                        "base_url": f"{openai_stub.base_url}/legacy-random/v1",
+                        "api_key": "test-key",
+                    },
+                    "weak": {
+                        "model": "provider/weak",
+                        "format": "openai",
+                        "base_url": f"{openai_stub.base_url}/legacy-random/v1",
+                        "api_key": "test-key",
+                    },
+                    "fallback_target_on_evict": "strong",
+                    "strong_probability": strong_probability,
+                    "rng_seed": 7,
+                }
             }
         }
-    })
+    )
     profile = _profile_runner(
         _random_profile_config(openai_stub.base_url, strong_probability),
         "random-profile",
@@ -306,9 +407,7 @@ async def test_latency_service_profile_routes_to_configured_target(
     )
 
     assert response.body["model"] == "provider/latency"
-    assert [call["path"] for call in openai_stub.requests] == [
-        "/v2-latency/v1/chat/completions"
-    ]
+    assert [call["path"] for call in openai_stub.requests] == ["/v2-latency/v1/chat/completions"]
     assert [call["body"]["model"] for call in openai_stub.requests] == ["provider/latency"]
 
 
@@ -329,6 +428,84 @@ async def test_latency_service_profile_preserves_upstream_error(
         await runner.run(ChatRequest.openai_chat(_chat_payload("latency-profile")))
 
     assert [call["body"]["model"] for call in openai_stub.requests] == ["provider/latency"]
+
+
+async def test_llm_routing_profile_routes_with_strict_classifier(
+    openai_stub: _OpenAICompatStub,
+) -> None:
+    openai_stub.respond_json(
+        200,
+        _tool_call_payload(
+            "provider/classifier",
+            "/v2-llm-routing-classifier/v1/chat/completions",
+            "select_route",
+            {
+                "recommended_tier": "medium",
+                "confidence": 0.9,
+                "abstain": False,
+                "turn_type": "exploration",
+                "code_modification_scope": "none",
+                "tool_call_count_estimate": 0,
+                "requires_codebase_context": False,
+            },
+        ),
+    )
+    profile = _profile_runner(
+        _llm_routing_profile_config(openai_stub.base_url),
+        "llm-profile",
+    )
+
+    response = await profile.run(
+        ChatRequest.openai_chat(_chat_payload("llm-profile")),
+    )
+
+    assert response.body["model"] == "provider/weak"
+    assert [call["path"] for call in openai_stub.requests] == [
+        "/v2-llm-routing-classifier/v1/chat/completions",
+        "/v2-llm-routing/v1/chat/completions",
+    ]
+    assert [call["body"]["model"] for call in openai_stub.requests] == [
+        "provider/classifier",
+        "provider/weak",
+    ]
+    classifier_body = openai_stub.requests[0]["body"]
+    assert classifier_body["tools"][0]["function"]["name"] == "select_route"
+    assert classifier_body["tools"][0]["function"]["strict"] is True
+    assert classifier_body["tool_choice"]["function"]["name"] == "select_route"
+    assert "response_format" not in classifier_body
+
+
+async def test_cascade_profile_routes_with_classifier(
+    openai_stub: _OpenAICompatStub,
+) -> None:
+    openai_stub.respond_json(
+        200,
+        _completion_payload(
+            "provider/classifier",
+            "/v2-cascade-classifier/v1/chat/completions",
+            json.dumps({"tier": "weak"}),
+        ),
+    )
+    profile = _profile_runner(
+        _cascade_profile_config(openai_stub.base_url),
+        "cascade-profile",
+    )
+
+    response = await profile.run(
+        ChatRequest.openai_chat(_chat_payload("cascade-profile")),
+    )
+
+    assert response.body["model"] == "provider/weak"
+    assert [call["path"] for call in openai_stub.requests] == [
+        "/v2-cascade-classifier/v1/chat/completions",
+        "/v2-cascade/v1/chat/completions",
+    ]
+    assert [call["body"]["model"] for call in openai_stub.requests] == [
+        "provider/classifier",
+        "provider/weak",
+    ]
+    response_format = openai_stub.requests[0]["body"]["response_format"]
+    assert response_format["type"] == "json_object"
 
 
 def test_python_profile_plan_builds_expected_runner_and_target(
@@ -361,7 +538,7 @@ async def test_profile_runner_uses_same_profile_config(
 
 
 def test_cli_serve_config_delegates_to_rust_profile_server(
-    mocker: Any,
+    mocker: MockerFixture,
     tmp_path: Path,
 ) -> None:
     import switchyard.cli.switchyard_cli as cli
@@ -408,15 +585,17 @@ def test_cli_serve_config_delegates_to_rust_profile_server(
 
     mocker.patch.object(cli, "build_and_serve", side_effect=_fail_build_and_serve)
 
-    args = cli._build_parser().parse_args([
-        "serve",
-        "--config",
-        str(config_path),
-        "--host",
-        "127.0.0.1",
-        "--port",
-        "4555",
-    ])
+    args = cli._build_parser().parse_args(
+        [
+            "serve",
+            "--config",
+            str(config_path),
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "4555",
+        ]
+    )
     args.func(args)
 
     assert captured == {

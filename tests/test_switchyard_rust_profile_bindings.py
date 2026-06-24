@@ -47,6 +47,44 @@ class _MockOpenAIHandler(BaseHTTPRequestHandler):
         body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
         self.server.calls.append({"path": self.path, "body": body})
 
+        message: dict[str, Any] = {"role": "assistant", "content": "ok"}
+        finish_reason = "stop"
+        if body.get("tools"):
+            tool_name = body["tool_choice"]["function"]["name"]
+            message = {
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "id": "call_route",
+                        "type": "function",
+                        "function": {
+                            "name": tool_name,
+                            "arguments": json.dumps(
+                                {
+                                    "recommended_tier": "medium",
+                                    "confidence": 0.9,
+                                    "abstain": False,
+                                    "turn_type": "exploration",
+                                    "code_modification_scope": "none",
+                                    "tool_call_count_estimate": 0,
+                                    "requires_codebase_context": False,
+                                }
+                            ),
+                        },
+                    }
+                ],
+            }
+            finish_reason = "tool_calls"
+        elif body.get("response_format", {}).get("type") == "json_schema":
+            schema_name = body["response_format"]["json_schema"]["name"]
+            if schema_name == "CascadeTierDecision":
+                message = {"role": "assistant", "content": json.dumps({"tier": "weak"})}
+        elif (
+            body.get("response_format", {}).get("type") == "json_object"
+            and body.get("model") == "provider/classifier"
+        ):
+            message = {"role": "assistant", "content": json.dumps({"tier": "weak"})}
+
         response = {
             "id": "chatcmpl-profile-bindings",
             "object": "chat.completion",
@@ -55,8 +93,8 @@ class _MockOpenAIHandler(BaseHTTPRequestHandler):
             "choices": [
                 {
                     "index": 0,
-                    "message": {"role": "assistant", "content": "ok"},
-                    "finish_reason": "stop",
+                    "message": message,
+                    "finish_reason": finish_reason,
                 }
             ],
             "usage": {
@@ -72,7 +110,13 @@ class _MockOpenAIHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(payload)
 
-    def log_message(self, _format: str, *_args: object) -> None:
+    def log_message(
+        self,
+        _format: str,
+        _requestline: str | None = None,
+        _code: str | None = None,
+        _size: str | None = None,
+    ) -> None:
         return
 
 
@@ -115,6 +159,11 @@ targets:
     format: openai
     base_url: "{base_url}/latency/v1"
     api_key: test-key
+  classifier:
+    model: provider/classifier
+    format: openai
+    base_url: "{base_url}/classifier/v1"
+    api_key: test-key
 
 profiles:
   direct:
@@ -131,6 +180,23 @@ profiles:
     latency_service_url: "http://latency.invalid"
     targets: [latency]
     max_retries: 0
+  llm:
+    type: llm-routing
+    strong: strong
+    weak: weak
+    classifier: classifier
+    profile_name: coding_agent
+  cascade:
+    type: cascade
+    strong: strong
+    weak: weak
+    fallback_target_on_evict: strong
+    picker: cascade_strong_default
+    confidence_threshold: 0.7
+    classifier:
+      model: provider/classifier
+      api_key: test-key
+      base_url: "{base_url}/classifier/v1"
   bench:
     type: noop
 """
@@ -158,7 +224,14 @@ def _request(model: str) -> ChatRequest:
 def test_profile_config_plan_is_inspectable() -> None:
     document = parse_profile_config_str(_profile_config("http://127.0.0.1:9"))
 
-    assert document.profile_ids() == ["bench", "direct", "latency", "random"]
+    assert document.profile_ids() == [
+        "bench",
+        "cascade",
+        "direct",
+        "latency",
+        "llm",
+        "random",
+    ]
     assert document.profile_type("direct") == "passthrough"
     assert document.profile_body("random") == {
         "strong": "strong",
@@ -167,16 +240,25 @@ def test_profile_config_plan_is_inspectable() -> None:
         "rng_seed": 7,
     }
     rust_document = document.without_profiles(["random"])
-    assert rust_document.profile_ids() == ["bench", "direct", "latency"]
+    assert rust_document.profile_ids() == ["bench", "cascade", "direct", "latency", "llm"]
 
     plan = document.resolve()
 
     assert isinstance(plan, ProfileConfigPlan)
-    assert plan.profile_ids() == ["bench", "direct", "latency", "random"]
-    assert plan.target_ids() == ["direct", "latency", "strong", "weak"]
+    assert plan.profile_ids() == [
+        "bench",
+        "cascade",
+        "direct",
+        "latency",
+        "llm",
+        "random",
+    ]
+    assert plan.target_ids() == ["classifier", "direct", "latency", "strong", "weak"]
     assert plan.profile_type("direct") == "passthrough"
     assert plan.profile_type("random") == "random-routing"
     assert plan.profile_type("latency") == "latency-service"
+    assert plan.profile_type("llm") == "llm-routing"
+    assert plan.profile_type("cascade") == "cascade"
     assert plan.profile_type("bench") == "noop"
     assert plan.profile_type("missing") is None
 
@@ -188,7 +270,14 @@ def test_profile_config_plan_is_inspectable() -> None:
     assert plan.target("missing") is None
 
     profiles = plan.build_profiles()
-    assert sorted(profiles) == ["bench", "direct", "latency", "random"]
+    assert sorted(profiles) == [
+        "bench",
+        "cascade",
+        "direct",
+        "latency",
+        "llm",
+        "random",
+    ]
     assert all(isinstance(profile, Profile) for profile in profiles.values())
     assert profiles["direct"].profile_id == "direct"
 
@@ -203,7 +292,14 @@ def test_profile_config_can_be_loaded_from_path(
     assert isinstance(document.resolve(), ProfileConfigPlan)
 
     plan = load_profile_config(path)
-    assert plan.profile_ids() == ["bench", "direct", "latency", "random"]
+    assert plan.profile_ids() == [
+        "bench",
+        "cascade",
+        "direct",
+        "latency",
+        "llm",
+        "random",
+    ]
 
 
 async def test_noop_profile_returns_local_response() -> None:
@@ -226,6 +322,8 @@ async def test_native_profiles_run_against_local_openai_mock(
     direct_response = await plan.build_profile("direct").run(_request("client/direct"))
     random_response = await plan.build_profile("random").run(_request("client/random"))
     latency_response = await plan.build_profile("latency").run(_request("client/latency"))
+    llm_response = await plan.build_profile("llm").run(_request("client/llm-routing"))
+    cascade_response = await plan.build_profile("cascade").run(_request("client/cascade"))
 
     assert direct_response.body["model"] == "provider/direct"
     assert direct_response.body["mock_path"] == "/direct/v1/chat/completions"
@@ -233,11 +331,25 @@ async def test_native_profiles_run_against_local_openai_mock(
     assert random_response.body["mock_path"] == "/strong/v1/chat/completions"
     assert latency_response.body["model"] == "provider/latency"
     assert latency_response.body["mock_path"] == "/latency/v1/chat/completions"
+    assert llm_response.body["model"] == "provider/weak"
+    assert llm_response.body["mock_path"] == "/weak/v1/chat/completions"
+    assert cascade_response.body["model"] == "provider/weak"
+    assert cascade_response.body["mock_path"] == "/weak/v1/chat/completions"
     assert [call["body"]["model"] for call in mock_openai_server.calls] == [
         "provider/direct",
         "provider/strong",
         "provider/latency",
+        "provider/classifier",
+        "provider/weak",
+        "provider/classifier",
+        "provider/weak",
     ]
+    llm_classifier_body = mock_openai_server.calls[3]["body"]
+    assert llm_classifier_body["tools"][0]["function"]["strict"] is True
+    assert llm_classifier_body["tool_choice"]["function"]["name"] == "select_route"
+    assert "response_format" not in llm_classifier_body
+    cascade_classifier_body = mock_openai_server.calls[5]["body"]
+    assert cascade_classifier_body["response_format"]["type"] == "json_object"
 
 
 def test_profile_binding_errors_map_to_switchyard_exceptions() -> None:
@@ -304,6 +416,12 @@ def test_concrete_profile_trios_are_not_reexported_from_rust_profiles() -> None:
         "LatencyServiceProfileConfig",
         "LatencyServiceProfile",
         "LatencyServiceProcessedRequest",
+        "LlmRoutingProfileConfig",
+        "LlmRoutingProfile",
+        "LlmRoutingProcessedRequest",
+        "CascadeProfileConfig",
+        "CascadeProfile",
+        "CascadeProcessedRequest",
         "NoopProfileConfig",
         "NoopProfile",
         "NoopProcessedRequest",

@@ -14,7 +14,7 @@ macro_rules! profile_types {
         pub(crate) enum ProfileConfigEntry {
             $(
                 /// Config variant generated from the profile registry.
-                $config($config),
+                $config(Box<$config>),
             )+
         }
 
@@ -36,7 +36,7 @@ macro_rules! profile_types {
                 match self {
                     $(
                         Self::$config(config) =>
-                            <$config as crate::ProfileConfig>::build_boxed(config),
+                            <$config as crate::ProfileConfig>::build_boxed(config.as_ref()),
                     )+
                 }
             }
@@ -56,7 +56,7 @@ macro_rules! profile_types {
                                 value,
                                 env,
                             )?;
-                        Ok(ProfileConfigEntry::$config(config))
+                        Ok(ProfileConfigEntry::$config(Box::new(config)))
                     }
                 )+
                 other => Err(switchyard_core::SwitchyardError::InvalidConfig(format!(
