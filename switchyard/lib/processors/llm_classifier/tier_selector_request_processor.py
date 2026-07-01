@@ -28,6 +28,7 @@ log = logging.getLogger(__name__)
 
 #: ``ProxyContext.metadata`` key for the deterministic tier selector decision.
 CTX_DETERMINISTIC_TIER_DECISION = "_deterministic_tier_decision"
+SWITCHYARD_CACHED_TIER_BODY_FIELD = "switchyard_cached_tier"
 
 DecisionSource = Literal[
     "policy_tier",
@@ -38,6 +39,7 @@ DecisionSource = Literal[
     "tool_planning_escalation",
     "llm_alignment_bump",
     "sticky",
+    "cached_tier",
 ]
 
 #: Confident classifier verdicts — the only decisions pinned for affinity.
@@ -200,6 +202,16 @@ class SignalTierSelectorRequestProcessor:
         self._affinity = affinity
 
     async def process(self, ctx: ProxyContext, request: ChatRequest) -> ChatRequest:
+        cached_tier = ctx.metadata.get(CTX_DETERMINISTIC_ROUTING_TIER)
+        if isinstance(cached_tier, str) and cached_tier:
+            decision = TierSelectionDecision(
+                tier=cached_tier,
+                source="cached_tier",
+                reason="reusing cached Switchyard routing preview tier",
+            )
+            ctx.metadata[CTX_DETERMINISTIC_TIER_DECISION] = decision
+            return request
+
         signals = _read_signals(ctx)
         decision = self._decide(ctx, request, signals)
 
@@ -358,5 +370,6 @@ __all__ = [
     "CTX_DETERMINISTIC_TIER_DECISION",
     "SignalTierSelectorConfig",
     "SignalTierSelectorRequestProcessor",
+    "SWITCHYARD_CACHED_TIER_BODY_FIELD",
     "TierSelectionDecision",
 ]

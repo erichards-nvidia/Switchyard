@@ -14,6 +14,9 @@ from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from switchyard.lib.backends.deterministic_routing_llm_backend import (
+    CTX_DETERMINISTIC_ROUTING_TIER,
+)
 from switchyard.lib.llm_client import OpenAILLMClient
 from switchyard.lib.processors._structured_output import build_response_format
 from switchyard.lib.processors.llm_classifier.signals import (
@@ -21,6 +24,9 @@ from switchyard.lib.processors.llm_classifier.signals import (
     RouteDecision,
     RouteSignals,
     RouteTier,
+)
+from switchyard.lib.processors.llm_classifier.tier_selector_request_processor import (
+    SWITCHYARD_CACHED_TIER_BODY_FIELD,
 )
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.session_affinity import SessionAffinity
@@ -341,6 +347,11 @@ class LLMClassifierRequestProcessor:
         )
 
     async def process(self, ctx: ProxyContext, request: ChatRequest) -> ChatRequest:
+        cached_tier = _pop_cached_tier(request)
+        if cached_tier:
+            ctx.metadata[CTX_DETERMINISTIC_ROUTING_TIER] = cached_tier
+            return request
+
         if self._affinity is not None and self._affinity.pinned(ctx, request) is not None:
             # Already pinned: the selector reuses the pin and ignores any
             # verdict, so skip the LLM call — classify once per task, not per turn.
@@ -446,6 +457,16 @@ class LLMClassifierRequestProcessor:
             cached_tokens=cached,
             latency_ms=latency_ms,
         )
+
+
+def _pop_cached_tier(request: ChatRequest) -> str | None:
+    body = dict(request.body)
+    value = body.pop(SWITCHYARD_CACHED_TIER_BODY_FIELD, None)
+    if value is None:
+        return None
+    request.replace_body(body)
+    tier = str(value).strip().lower()
+    return tier if tier else None
 
 
 def parse_route_decision(

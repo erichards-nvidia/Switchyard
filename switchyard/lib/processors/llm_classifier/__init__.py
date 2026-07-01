@@ -43,6 +43,7 @@ from switchyard.lib.processors.llm_classifier.signals import (
 )
 from switchyard.lib.processors.llm_classifier.tier_selector_request_processor import (
     CTX_DETERMINISTIC_TIER_DECISION,
+    SWITCHYARD_CACHED_TIER_BODY_FIELD,
     SignalTierSelectorConfig,
     SignalTierSelectorRequestProcessor,
     TierSelectionDecision,
@@ -79,6 +80,7 @@ __all__ = [
     "RouteDecision",
     "RouteSignals",
     "RouteTier",
+    "SWITCHYARD_CACHED_TIER_BODY_FIELD",
     "SignalTierSelectorConfig",
     "SignalTierSelectorRequestProcessor",
     "TaskType",

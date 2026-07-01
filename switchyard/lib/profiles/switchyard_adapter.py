@@ -61,6 +61,23 @@ class ProfileSwitchyard:
             response = await self._profile.run(profile_input)
         return await self._translator.translate(context, request, response)
 
+    async def preview(
+        self,
+        request: ChatRequest,
+        ctx: ProxyContext | None = None,
+    ) -> ProxyContext:
+        """Run request-side profile routing without calling the backend."""
+        context = ctx if ctx is not None else ProxyContext()
+        profile_input = ProfileInput(
+            request,
+            metadata=_profile_metadata_from_context(context),
+        )
+        if isinstance(self._profile, ContextAwareProfile):
+            await self._profile.process_with_context(profile_input, context)
+        else:
+            await self._profile.process(profile_input)
+        return context
+
 
 def _profile_metadata_from_context(context: ProxyContext) -> ProfileRequestMetadata:
     inbound_format = (

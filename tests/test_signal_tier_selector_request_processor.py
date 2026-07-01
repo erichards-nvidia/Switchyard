@@ -138,6 +138,24 @@ async def test_signal_tier_selector_maps_signals_to_llm_target() -> None:
     assert decision.llm_recommended_tier is RouteTier.COMPLEX
 
 
+async def test_signal_tier_selector_reuses_cached_routing_tier() -> None:
+    processor = SignalTierSelectorRequestProcessor(_two_tier_config())
+    ctx = ProxyContext(metadata={
+        CTX_DETERMINISTIC_ROUTING_TIER: "strong",
+    })
+    req = _request()
+
+    returned = await processor.process(ctx, req)
+
+    assert returned is req
+    assert ctx.metadata[CTX_DETERMINISTIC_ROUTING_TIER] == "strong"
+    decision = ctx.metadata[CTX_DETERMINISTIC_TIER_DECISION]
+    assert isinstance(decision, TierSelectionDecision)
+    assert decision.tier == "strong"
+    assert decision.source == "cached_tier"
+    assert decision.reason == "reusing cached Switchyard routing preview tier"
+
+
 async def test_signal_tier_selector_defaults_on_low_confidence() -> None:
     processor = SignalTierSelectorRequestProcessor(
         SignalTierSelectorConfig(
@@ -892,4 +910,3 @@ async def test_session_affinity_distinct_conversations_independent() -> None:
     })
     await processor.process(ctx_b, _request("question B"))
     assert ctx_b.metadata[CTX_DETERMINISTIC_ROUTING_TIER] == "weak"
-

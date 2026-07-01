@@ -12,6 +12,7 @@ import pytest
 
 from switchyard.lib.processors.llm_classifier import (
     CTX_DETERMINISTIC_ROUTE_SIGNALS,
+    SWITCHYARD_CACHED_TIER_BODY_FIELD,
     ClassifierCompletion,
     LLMClassifierConfig,
     LLMClassifierError,
@@ -21,6 +22,9 @@ from switchyard.lib.processors.llm_classifier import (
     RouteTier,
     TaskType,
     parse_route_signals,
+)
+from switchyard.lib.backends.deterministic_routing_llm_backend import (
+    CTX_DETERMINISTIC_ROUTING_TIER,
 )
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.session_affinity import SessionAffinity
@@ -123,6 +127,23 @@ async def test_request_processor_stamps_classifier_signals() -> None:
     assert fake.calls[0]["model"] == "router-model"
     assert '"request_type": "openai_chat"' in fake.calls[0]["request_summary"]
     assert "debug this traceback" in fake.calls[0]["request_summary"]
+
+
+async def test_request_processor_reuses_cached_tier_without_classifier_call() -> None:
+    fake = _FakeClassifierClient(_signals_json())
+    processor = LLMClassifierRequestProcessor(
+        LLMClassifierConfig(model="router-model"),
+        client=fake,
+    )
+    req = _request(**{SWITCHYARD_CACHED_TIER_BODY_FIELD: " STRONG "})
+    ctx = ProxyContext()
+
+    returned = await processor.process(ctx, req)
+
+    assert returned is req
+    assert fake.calls == []
+    assert ctx.metadata[CTX_DETERMINISTIC_ROUTING_TIER] == "strong"
+    assert SWITCHYARD_CACHED_TIER_BODY_FIELD not in req.body
 
 
 async def test_classifier_skips_llm_call_when_session_pinned() -> None:

@@ -11,6 +11,16 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from switchyard.lib.endpoints.base import Endpoint
+from switchyard.lib.processors.llm_classifier import (
+    CTX_DETERMINISTIC_ROUTE_SIGNALS,
+    CTX_DETERMINISTIC_TIER_DECISION,
+    RouteSignals,
+    TierSelectionDecision,
+)
+from switchyard.lib.backends.deterministic_routing_llm_backend import (
+    CTX_DETERMINISTIC_ROUTING_TIER,
+)
+from switchyard.lib.proxy_context import ProxyContext
 from switchyard.server.switchyard_app import build_switchyard_app
 
 
@@ -54,6 +64,38 @@ class _SwitchyardWithComponents(_RecordingSwitchyard):
         return [_EndpointContributor()]
 
 
+class _PreviewableSwitchyard(_RecordingSwitchyard):
+    async def preview(
+        self,
+        request: _RequestWithBody,
+        *,
+        ctx: ProxyContext | None = None,
+    ) -> ProxyContext:
+        context = ctx if ctx is not None else ProxyContext()
+        context.selected_target = "strong"
+        context.selected_model = "provider/strong"
+        context.metadata[CTX_DETERMINISTIC_ROUTING_TIER] = "strong"
+        context.metadata[CTX_DETERMINISTIC_TIER_DECISION] = TierSelectionDecision(
+            tier="strong",
+            source="policy_tier",
+            reason="unit test preview",
+        )
+        context.metadata[CTX_DETERMINISTIC_ROUTE_SIGNALS] = RouteSignals(
+            task_type="coding",
+            complexity="complex",
+            reasoning_depth="multi_step",
+            tool_planning_required=False,
+            precision_requirement="high",
+            context_dependency="conversation",
+            structured_output_risk="low",
+            recommended_tier="complex",
+            confidence=0.91,
+            reason_code="coding_complex",
+            abstain=False,
+        )
+        return context
+
+
 def test_app_exposes_switchyard_under_endpoint_state_key() -> None:
     switchyard = _RecordingSwitchyard()
 
@@ -86,3 +128,23 @@ def test_app_registers_component_contributed_endpoints() -> None:
 
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
+
+
+def test_routing_preview_endpoint_returns_switchyard_decision_metadata() -> None:
+    app = build_switchyard_app(_PreviewableSwitchyard())  # type: ignore[arg-type]
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.post(
+            "/v1/routing/preview",
+            json={"model": "smart", "messages": [{"role": "user", "content": "hi"}]},
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["object"] == "switchyard.routing_preview"
+    assert body["model"] == "smart"
+    assert body["selected_target"] == "strong"
+    assert body["selected_model"] == "provider/strong"
+    assert body["routing_tier"] == "strong"
+    assert body["tier_decision"]["source"] == "policy_tier"
+    assert body["signals"]["recommended_tier"] == "complex"

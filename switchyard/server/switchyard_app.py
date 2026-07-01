@@ -14,9 +14,9 @@ from __future__ import annotations
 import inspect
 from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
-from fastapi import FastAPI, Request
+from fastapi import Body, FastAPI, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import Response
@@ -34,7 +34,20 @@ from switchyard.lib.endpoints.openai_chat_endpoint import (
 from switchyard.lib.endpoints.responses_endpoint import (
     ResponsesEndpoint,
 )
-from switchyard_rust.core import SwitchyardInvalidRequestError
+from switchyard.lib.processors.llm_classifier.signals import (
+    CTX_DETERMINISTIC_ROUTE_SIGNALS,
+)
+from switchyard.lib.processors.llm_classifier.tier_selector_request_processor import (
+    CTX_DETERMINISTIC_TIER_DECISION,
+)
+from switchyard.lib.proxy_context import ProxyContext
+from switchyard.lib.request_metadata import (
+    RequestMetadata,
+    attach_caller_api_key,
+    attach_request_metadata,
+)
+from switchyard.lib.route_table import RouteTable
+from switchyard_rust.core import ChatRequest, SwitchyardInvalidRequestError
 
 #: Inbound LLM-serving paths whose response status codes feed the
 #: client-side outcome counter. Other routes (/v1/models, /v1/stats,
@@ -152,6 +165,42 @@ def build_switchyard_app(switchyard: SwitchyardApp) -> FastAPI:
 
     app.state.switchyard = switchyard
 
+    @app.post("/v1/routing/preview", response_model=None)
+    async def _routing_preview(
+        request: Request,
+        body: dict[str, Any] = Body(...),
+    ) -> dict[str, Any] | Response:
+        obj = request.app.state.switchyard
+        chat_request = ChatRequest.openai_chat(body)
+        chat_request.validate()
+        ctx = ProxyContext()
+        attach_request_metadata(
+            ctx,
+            RequestMetadata.from_headers(request.headers),
+            request.headers,
+        )
+        attach_caller_api_key(ctx, request.headers)
+        previewer = _previewer_for_model(obj, str(body.get("model") or ""))
+        if previewer is None:
+            return invalid_request_response(
+                "Selected route does not support routing preview",
+                code="routing_preview_unavailable",
+            )
+        context = await previewer.preview(chat_request, ctx=ctx)
+        return {
+            "object": "switchyard.routing_preview",
+            "model": body.get("model"),
+            "selected_target": context.selected_target,
+            "selected_model": context.selected_model,
+            "routing_tier": context.metadata.get("_deterministic_routing_tier"),
+            "tier_decision": _preview_json_value(
+                context.metadata.get(CTX_DETERMINISTIC_TIER_DECISION)
+            ),
+            "signals": _preview_json_value(
+                context.metadata.get(CTX_DETERMINISTIC_ROUTE_SIGNALS)
+            ),
+        }
+
     @app.middleware("http")
     async def _record_client_outcome(request, call_next):  # type: ignore[no-untyped-def]
         """Tally every LLM-route response into the outcome counters.
@@ -186,6 +235,30 @@ def build_switchyard_app(switchyard: SwitchyardApp) -> FastAPI:
         return {"status": "ok"}
 
     return app
+
+
+def _previewer_for_model(app_state: object, model: str) -> object | None:
+    if isinstance(app_state, RouteTable):
+        try:
+            return app_state.lookup_switchyard(model)
+        except KeyError:
+            return None
+    return app_state if hasattr(app_state, "preview") else None
+
+
+def _preview_json_value(value: object) -> Any:
+    if value is None:
+        return None
+    model_dump = getattr(value, "model_dump", None)
+    if callable(model_dump):
+        return model_dump(mode="json")
+    if isinstance(value, dict):
+        return {str(key): _preview_json_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_preview_json_value(item) for item in value]
+    if isinstance(value, (str, int, float, bool)):
+        return value
+    return str(value)
 
 
 def _switchyard_components(
